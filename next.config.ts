@@ -1,8 +1,11 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
   cacheComponents: true,
+  // The word lists are read from disk at runtime; ship them with every server function.
+  outputFileTracingIncludes: {
+    "/*": ["data/words/*.txt"],
+  },
   partialPrefetching: true,
   turbopack: {
     rules: {

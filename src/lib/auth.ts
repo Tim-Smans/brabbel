@@ -1,0 +1,61 @@
+import "server-only";
+import type { User } from "@supabase/supabase-js";
+import { eq } from "drizzle-orm";
+import { getDb, schema } from "@/db";
+import { createSupabaseServer } from "@/lib/supabase/server";
+
+/** The logged-in player's profile, or null. Verifies the JWT, never trust the cookie alone. */
+export async function getCurrentUser(): Promise<schema.Profile | null> {
+  const supabase = await createSupabaseServer();
+  const { data } = await supabase.auth.getClaims();
+  const id = data?.claims?.sub;
+  if (!id) return null;
+  const [profile] = await getDb().select().from(schema.profiles).where(eq(schema.profiles.id, id)).limit(1);
+  return profile ?? null;
+}
+
+/** Create the profile on first login; refresh name and avatar from Discord afterwards. */
+export async function syncProfile(user: User): Promise<schema.Profile> {
+  const meta = user.user_metadata ?? {};
+  const discordName = String(meta.full_name ?? meta.name ?? meta.user_name ?? "speler").replace(/#0$/, "");
+  const displayName = String(meta.custom_claims?.global_name ?? discordName);
+  const avatarUrl = typeof meta.avatar_url === "string" ? meta.avatar_url : null;
+  const discordId = typeof meta.provider_id === "string" ? meta.provider_id : null;
+
+  const db = getDb();
+  const [existing] = await db.select().from(schema.profiles).where(eq(schema.profiles.id, user.id)).limit(1);
+  if (existing) {
+    const [updated] = await db
+      .update(schema.profiles)
+      .set({ displayName, avatarUrl, discordId, updatedAt: new Date() })
+      .where(eq(schema.profiles.id, user.id))
+      .returning();
+    return updated;
+  }
+
+  const base = slug(discordName) || "speler";
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const username = attempt === 0 ? base : `${base}${Math.floor(Math.random() * 9000) + 1000}`;
+    const [created] = await db
+      .insert(schema.profiles)
+      .values({ id: user.id, username, displayName, avatarUrl, discordId })
+      .onConflictDoNothing()
+      .returning();
+    if (created) return created;
+  }
+  throw new Error("Could not pick a unique username");
+}
+
+function slug(name: string): string {
+  return name
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "")
+    .slice(0, 24);
+}
+
+/** Only allow redirects to our own paths. */
+export function safeNext(next: string | null | undefined): string {
+  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+}

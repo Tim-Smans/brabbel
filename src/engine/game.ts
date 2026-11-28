@@ -268,7 +268,9 @@ export function applyAction(state: GameState, action: GameAction, ctx: EngineCon
 }
 
 /** Final ranking. Resigned players come last; equal scores share a rank. */
-export function standings(state: GameState): { playerId: string; score: number; rank: number; resigned: boolean }[] {
+export function standings(state: {
+  players: { id: string; score: number; resigned: boolean }[];
+}): { playerId: string; score: number; rank: number; resigned: boolean }[] {
   const sorted = [...state.players].sort((a, b) => {
     if (a.resigned !== b.resigned) return a.resigned ? 1 : -1;
     return b.score - a.score;

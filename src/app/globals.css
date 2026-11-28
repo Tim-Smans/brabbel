@@ -1,26 +1,65 @@
 @import "tailwindcss";
 
+/* Brabbel — inktpaars bord, crème tegels, koraal/mint/zon als accenten. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --ink-950: #120e22;
+  --ink-900: #1b1530;
+  --ink-800: #261e44;
+  --ink-700: #362b5e;
+  --cream: #fff4dc;
+  --cream-dark: #e9d8b4;
+  --coral: #ff6b5a;
+  --mint: #4fd1a5;
+  --sun: #ffc93c;
+  --sky: #6aa8ff;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --color-ink-950: var(--ink-950);
+  --color-ink-900: var(--ink-900);
+  --color-ink-800: var(--ink-800);
+  --color-ink-700: var(--ink-700);
+  --color-cream: var(--cream);
+  --color-cream-dark: var(--cream-dark);
+  --color-coral: var(--coral);
+  --color-mint: var(--mint);
+  --color-sun: var(--sun);
+  --color-sky: var(--sky);
+  --font-sans: var(--font-nunito);
+  --font-display: var(--font-fredoka);
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background:
+    radial-gradient(1200px 600px at 15% -10%, #3a2a78 0%, transparent 60%),
+    radial-gradient(900px 500px at 110% 110%, #5a1f4a 0%, transparent 55%),
+    var(--ink-950);
+  color: var(--cream);
+}
+
+/* A letter tile shaped like a little speech bubble. */
+.tile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--cream);
+  color: var(--ink-900);
+  font-family: var(--font-fredoka);
+  font-weight: 600;
+  border-radius: 0.6em 0.6em 0.6em 0.15em;
+  box-shadow:
+    0 0.12em 0 var(--cream-dark),
+    0 0.3em 0.8em rgb(0 0 0 / 0.35);
+}
+.tile sub {
+  position: absolute;
+  /* Offsets are in this element's own (smaller) em. */
+  right: 0.35em;
+  bottom: 0.3em;
+  font-size: 0.4em;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: baseline;
+  opacity: 0.8;
 }

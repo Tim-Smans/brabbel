@@ -1,0 +1,645 @@
+"use client";
+import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  alphabetFor,
+  evaluatePlacement,
+  getLayout,
+  standings,
+  type GameAction,
+  type GameError,
+  type GameEvent,
+  type GameView,
+  type Placement,
+  type Tile,
+} from "@/engine";
+import { BlankPicker } from "./BlankPicker";
+import { Board, type PendingTile } from "./Board";
+import { Rack } from "./Rack";
+import { MoveLog, Scoreboard } from "./Scoreboard";
+import { TileFace } from "./Tile";
+import type { useWordCheck } from "./useWordCheck";
+
+export type DispatchResult = { ok: true; events: GameEvent[] } | { ok: false; error: GameError };
+
+export interface GameTableProps {
+  view: GameView;
+  /** Whose rack is shown and who acts. Null for spectators. */
+  viewerId: string | null;
+  names: Record<string, string>;
+  dispatch: (action: GameAction) => Promise<DispatchResult>;
+  words: ReturnType<typeof useWordCheck>;
+  /** Local: everyone votes on this screen. Online: only the viewer. */
+  canVoteFor: (playerId: string) => boolean;
+  /** Hide the rack until the player clicks (hot-seat). */
+  handoff?: boolean;
+  /** serverNow - Date.now(), to show timers in server time. */
+  clockOffset?: number;
+  /** Extra buttons on the end screen. */
+  endActions?: ReactNode;
+  /** Brabbelboek words to show (local sessions). */
+  brabbelboek?: Set<string>;
+}
+
+type Notice = { tone: "info" | "error" | "good"; text: string } | null;
+
+export function GameTable({
+  view,
+  viewerId,
+  names,
+  dispatch,
+  words,
+  canVoteFor,
+  handoff = false,
+  clockOffset = 0,
+  endActions,
+  brabbelboek,
+}: GameTableProps) {
+  const [pendingState, setPendingState] = useState<{ turn: number; map: Map<string, { index: number; blankLetter?: string }> }>({
+    turn: view.turn,
+    map: new Map(),
+  });
+  const [rackOrder, setRackOrder] = useState<Record<string, string[]>>({});
+  const [armed, setArmed] = useState<string | null>(null);
+  const [exchange, setExchange] = useState<Set<string> | null>(null);
+  const [blankPrompt, setBlankPrompt] = useState<{ tileId: string; index: number } | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [revealedFor, setRevealedFor] = useState<string | null>(null);
+  const [dragging, setDragging] = useState<Tile | null>(null);
+  const [showEnd, setShowEnd] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const layout = getLayout(view.settings.layoutId);
+  const me = view.players.find((p) => p.id === viewerId) ?? null;
+  const myRack = useMemo(() => me?.rack ?? [], [me]);
+  const current = view.players[view.currentPlayerIndex];
+  const playing = view.status === "playing";
+  const isMyTurn = playing && current?.id === viewerId;
+  const revealed = !handoff || revealedFor === viewerId;
+  const canAct = isMyTurn && revealed && !busy;
+
+  // Pending tiles belong to one turn; a new turn starts with an empty board selection.
+  const pending = pendingState.turn === view.turn ? pendingState.map : EMPTY;
+  const setPending = (update: (m: Map<string, { index: number; blankLetter?: string }>) => Map<string, { index: number; blankLetter?: string }>) =>
+    setPendingState((s) => ({ turn: view.turn, map: update(s.turn === view.turn ? s.map : new Map()) }));
+
+  // --- derived -------------------------------------------------------------
+
+  const placements: Placement[] = useMemo(
+    () =>
+      [...pending].map(([tileId, p]) => ({
+        tileId,
+        row: Math.floor(p.index / layout.size),
+        col: p.index % layout.size,
+        ...(p.blankLetter ? { blankLetter: p.blankLetter } : {}),
+      })),
+    [pending, layout.size],
+  );
+
+  const rackTiles = useMemo(() => {
+    const order = (viewerId && rackOrder[viewerId]) || [];
+    const byId = new Map(myRack.map((t) => [t.id, t]));
+    const ids = [...order.filter((id) => byId.has(id)), ...myRack.map((t) => t.id).filter((id) => !order.includes(id))];
+    return ids.filter((id) => !pending.has(id)).map((id) => byId.get(id)!);
+  }, [rackOrder, viewerId, myRack, pending]);
+
+  const pendingByCell = useMemo(() => {
+    const map = new Map<number, PendingTile>();
+    for (const [tileId, p] of pending) {
+      const tile = myRack.find((t) => t.id === tileId);
+      if (tile) map.set(p.index, { tile, blankLetter: p.blankLetter });
+    }
+    return map;
+  }, [pending, myRack]);
+
+  const recent = useMemo(() => {
+    const last = view.moves.findLast((m) => m.type === "play");
+    return new Set(last && last.type === "play" ? last.placements.map((p) => p.row * layout.size + p.col) : []);
+  }, [view.moves, layout.size]);
+
+  const evaluation = useMemo(
+    () => (placements.length > 0 && isMyTurn && me ? evaluatePlacement(view, { id: me.id, rack: myRack }, placements) : null),
+    [placements, isMyTurn, view, me, myRack],
+  );
+
+  const previewKeyString = evaluation?.ok ? evaluation.value.words.map((w) => w.key).join(",") : "";
+  const { ensure } = words;
+  useEffect(() => {
+    if (previewKeyString) ensure(previewKeyString.split(",")).catch(() => {});
+  }, [previewKeyString, ensure]);
+
+  // --- actions -------------------------------------------------------------
+
+  const run = async (action: GameAction, opts: { silent?: boolean } = {}) => {
+    setBusy(true);
+    let result: DispatchResult;
+    try {
+      result = await dispatch(action);
+    } catch {
+      result = { ok: false, error: { code: "network", message: "Geen verbinding met de server." } };
+    }
+    setBusy(false);
+    if (!result.ok) {
+      if (!opts.silent) setNotice({ tone: "error", text: result.error.message });
+      return;
+    }
+    let text: Notice = null;
+    for (const e of result.events) {
+      if (e.type === "move-rejected") {
+        text = { tone: "error", text: `${e.invalidWords.map((w) => w.display).join(", ")} staat niet in het woordenboek.` };
+      } else if (e.type === "move-played") {
+        setPendingState({ turn: -1, map: new Map() });
+        setArmed(null);
+        setExchange(null);
+      } else if (e.type === "dispute-started") {
+        text = { tone: "info", text: "Stemming! Mag dit woord toch?" };
+      } else if (e.type === "dispute-resolved") {
+        text = e.approved
+          ? { tone: "good", text: `${e.words.map((w) => w.display).join(", ")} is goedgekeurd en staat nu in het Brabbelboek!` }
+          : { tone: "error", text: "Afgewezen door de groep." };
+      }
+    }
+    if (!opts.silent || text) setNotice(text);
+  };
+
+  const play = () => {
+    if (!evaluation || !viewerId) return;
+    if (!evaluation.ok) return setNotice({ tone: "error", text: evaluation.error.message });
+    run({ type: "play", playerId: viewerId, placements });
+  };
+
+  const recall = () => {
+    setPending(() => new Map());
+    setArmed(null);
+  };
+
+  const shuffle = () => {
+    if (!viewerId) return;
+    const ids = myRack.map((t) => t.id);
+    for (let i = ids.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+    }
+    setRackOrder((o) => ({ ...o, [viewerId]: ids }));
+  };
+
+  const placeTile = (tileId: string, index: number) => {
+    const tile = myRack.find((t) => t.id === tileId);
+    if (!tile) return;
+    const existingLetter = pending.get(tileId)?.blankLetter;
+    if (tile.letter === null && !existingLetter) {
+      setBlankPrompt({ tileId, index });
+      return;
+    }
+    setPending((m) => new Map(m).set(tileId, { index, blankLetter: existingLetter }));
+    setArmed(null);
+  };
+
+  const returnTile = (tileId: string, slot?: number) => {
+    setPending((m) => {
+      const next = new Map(m);
+      next.delete(tileId);
+      return next;
+    });
+    if (slot === undefined || !viewerId) return;
+    const visible = rackTiles.map((t) => t.id).filter((id) => id !== tileId);
+    const all = (rackOrder[viewerId] ?? myRack.map((t) => t.id)).filter((id) => id !== tileId);
+    for (const t of myRack) if (!all.includes(t.id) && t.id !== tileId) all.push(t.id);
+    const target = visible[slot];
+    all.splice(target ? all.indexOf(target) : all.length, 0, tileId);
+    setRackOrder((o) => ({ ...o, [viewerId]: all }));
+  };
+
+  const onCellClick = (index: number) => {
+    const here = [...pending].find(([, p]) => p.index === index);
+    if (here) return returnTile(here[0]);
+    if (armed) placeTile(armed, index);
+  };
+
+  const onRackClick = (tileId: string) => {
+    if (exchange) {
+      const next = new Set(exchange);
+      if (next.has(tileId)) next.delete(tileId);
+      else next.add(tileId);
+      setExchange(next);
+    } else {
+      setArmed((a) => (a === tileId ? null : tileId));
+    }
+  };
+
+  // --- drag & drop ---------------------------------------------------------
+
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+
+  const onDragStart = (e: DragStartEvent) => {
+    const tileId = e.active.data.current?.tileId as string;
+    setDragging(myRack.find((t) => t.id === tileId) ?? null);
+  };
+
+  const onDragEnd = (e: DragEndEvent) => {
+    setDragging(null);
+    const tileId = e.active.data.current?.tileId as string | undefined;
+    const over = e.over?.id?.toString();
+    if (!tileId || !over) return;
+    if (over.startsWith("cell:")) placeTile(tileId, Number(over.slice(5)));
+    else if (over.startsWith("slot:")) returnTile(tileId, Number(over.slice(5)));
+  };
+
+  // --- keyboard ------------------------------------------------------------
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!canAct || blankPrompt || e.target instanceof HTMLInputElement) return;
+      if (e.key === "Enter" && pending.size > 0) {
+        e.preventDefault();
+        play();
+      } else if (e.key === "Escape") {
+        recall();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // --- render --------------------------------------------------------------
+
+  const ghost = useMemo(() => {
+    if (!view.dispute) return undefined;
+    return new Map(view.dispute.tiles.map((t) => [t.row * layout.size + t.col, t]));
+  }, [view.dispute, layout.size]);
+
+  const previewScore =
+    evaluation?.ok ? evaluation.value.wordScore + (evaluation.value.placed.length === view.settings.rackSize ? view.settings.bingoBonus : 0) : null;
+
+  const showRack = me && (revealed || !playing);
+
+  return (
+    <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
+      <div className="contents" style={{ ["--cell" as string]: "min(calc((100vh - 13rem) / 15.6), 46px)" }}>
+        <div className="flex flex-1 items-start justify-center gap-8 p-6">
+          <div className="flex flex-col items-center gap-5">
+            <Board
+              layout={layout}
+              board={view.board}
+              pending={view.status === "disputing" ? EMPTY_CELLS : pendingByCell}
+              recent={recent}
+              ghost={ghost}
+              interactive={canAct && !exchange}
+              onCellClick={onCellClick}
+            />
+
+            {me && (
+              <div className="relative">
+                <Rack
+                  tiles={showRack ? rackTiles : []}
+                  rackSize={view.settings.rackSize}
+                  interactive={canAct}
+                  selected={exchange ?? undefined}
+                  armed={armed}
+                  onTileClick={onRackClick}
+                />
+                {handoff && playing && !revealed && (
+                  <button
+                    onClick={() => setRevealedFor(viewerId)}
+                    className="absolute inset-0 flex items-center justify-center rounded-2xl bg-ink-700/95 font-display text-xl transition hover:bg-ink-700"
+                  >
+                    {names[viewerId!]} is aan de beurt — klik om je stenen te zien
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <aside className="flex w-80 flex-col gap-4">
+            <Scoreboard view={view} names={names} />
+
+            {playing && view.turnDeadline && (
+              <Countdown
+                key={`turn-${view.turnDeadline}`}
+                deadline={view.turnDeadline}
+                offset={clockOffset}
+                label={isMyTurn ? "Jouw beurt" : `${names[current.id]} is aan de beurt`}
+                onExpire={() => me && run({ type: "timeout" }, { silent: true })}
+              />
+            )}
+            {!view.turnDeadline && playing && !handoff && (
+              <p className="text-center font-display text-cream/70">{isMyTurn ? "Jouw beurt!" : `${names[current.id]} is aan de beurt`}</p>
+            )}
+
+            {notice && (
+              <p
+                className={`rounded-2xl px-4 py-3 text-sm ${
+                  notice.tone === "error" ? "bg-coral/15 text-coral" : notice.tone === "good" ? "bg-mint/15 text-mint" : "bg-sky/15 text-sky"
+                }`}
+              >
+                {notice.text}
+              </p>
+            )}
+
+            {view.status === "disputing" && view.dispute && (
+              <>
+                <DisputePanel
+                  view={view}
+                  names={names}
+                  canVoteFor={canVoteFor}
+                  onVote={(playerId, approve) => run({ type: "vote", playerId, approve })}
+                />
+                {view.dispute.deadline && (
+                  <Countdown
+                    key={`dispute-${view.dispute.deadline}`}
+                    deadline={view.dispute.deadline}
+                    offset={clockOffset}
+                    label="Stemming"
+                    onExpire={() => me && run({ type: "resolveDispute" }, { silent: true })}
+                  />
+                )}
+              </>
+            )}
+
+            {canAct || (isMyTurn && busy) ? (
+              <div className="flex flex-col gap-3 rounded-3xl bg-ink-800/80 p-4 ring-1 ring-white/5">
+                {exchange ? (
+                  <>
+                    <p className="text-sm text-cream/70">Klik op de stenen die je wilt ruilen.</p>
+                    <div className="flex gap-2">
+                      <Button
+                        tone="primary"
+                        disabled={exchange.size === 0 || busy}
+                        onClick={() => run({ type: "exchange", playerId: viewerId!, tileIds: [...exchange] })}
+                      >
+                        Ruil {exchange.size || ""}
+                      </Button>
+                      <Button onClick={() => setExchange(null)}>Annuleren</Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Preview evaluation={evaluation} score={previewScore} known={words.known} language={view.settings.language} />
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button tone="primary" disabled={pending.size === 0 || busy} onClick={play} className="col-span-2">
+                        {busy ? "Even geduld…" : `Leggen${previewScore !== null ? ` (+${previewScore})` : ""}`}
+                      </Button>
+                      {view.lastRejection && view.settings.features.disputes && (
+                        <Button tone="coral" disabled={busy} onClick={() => run({ type: "dispute", playerId: viewerId! })} className="col-span-2">
+                          Betwisten — laat de groep stemmen
+                        </Button>
+                      )}
+                      <Button onClick={pending.size ? recall : shuffle}>{pending.size ? "Terugleggen" : "Schudden"}</Button>
+                      <Button
+                        disabled={view.bagCount < view.settings.rackSize || busy}
+                        onClick={() => {
+                          recall();
+                          setExchange(new Set());
+                        }}
+                      >
+                        Ruilen
+                      </Button>
+                      <Button disabled={busy} onClick={() => run({ type: "pass", playerId: viewerId! })}>
+                        Passen
+                      </Button>
+                      <Button
+                        disabled={busy}
+                        onClick={() => confirm(`${names[viewerId!]}, weet je zeker dat je wilt opgeven?`) && run({ type: "resign", playerId: viewerId! })}
+                      >
+                        Opgeven
+                      </Button>
+                    </div>
+                    <p className="text-xs text-cream/40">Sleep stenen of klik een steen en dan een vakje. Enter = leggen, Esc = terug.</p>
+                  </>
+                )}
+              </div>
+            ) : (
+              me &&
+              playing &&
+              !isMyTurn &&
+              !handoff && (
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => confirm("Weet je zeker dat je wilt opgeven?") && run({ type: "resign", playerId: viewerId! })}
+                    className="text-xs text-cream/40 hover:text-coral"
+                  >
+                    Opgeven
+                  </button>
+                </div>
+              )
+            )}
+
+            <MoveLog moves={view.moves} names={names} />
+            {brabbelboek && brabbelboek.size > 0 && (
+              <p className="text-xs text-cream/50">Brabbelboek: {[...brabbelboek].map((k) => k.replaceAll("Ĳ", "IJ")).join(", ")}</p>
+            )}
+          </aside>
+        </div>
+
+        <DragOverlay dropAnimation={null}>
+          {dragging && (
+            <div style={{ width: "calc(var(--cell) * 1.35)", height: "calc(var(--cell) * 1.35)", fontSize: "calc(var(--cell) * 0.8)" }}>
+              <TileFace letter={dragging.letter} points={dragging.points} isBlank={dragging.letter === null} className="rotate-6 scale-110" />
+            </div>
+          )}
+        </DragOverlay>
+
+        {blankPrompt && (
+          <BlankPicker
+            letters={alphabetFor(view.settings.language)}
+            onCancel={() => setBlankPrompt(null)}
+            onPick={(letter) => {
+              setPending((m) => new Map(m).set(blankPrompt.tileId, { index: blankPrompt.index, blankLetter: letter }));
+              setBlankPrompt(null);
+              setArmed(null);
+            }}
+          />
+        )}
+
+        {view.status === "ended" && showEnd && <EndScreen view={view} names={names} onClose={() => setShowEnd(false)} actions={endActions} />}
+      </div>
+    </DndContext>
+  );
+}
+
+const EMPTY = new Map<string, { index: number; blankLetter?: string }>();
+const EMPTY_CELLS = new Map<number, PendingTile>();
+
+// ---------------------------------------------------------------------------
+
+export function Button({
+  children,
+  onClick,
+  disabled,
+  tone = "plain",
+  className = "",
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  tone?: "plain" | "primary" | "coral";
+  className?: string;
+}) {
+  const tones = {
+    plain: "bg-ink-700 hover:bg-ink-700/70",
+    primary: "bg-sun text-ink-950 hover:brightness-110",
+    coral: "bg-coral text-ink-950 hover:brightness-110",
+  };
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className={`rounded-xl px-3 py-2 font-display font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${tones[tone]} ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Countdown({ deadline, offset, label, onExpire }: { deadline: number; offset: number; label: string; onExpire: () => void }) {
+  const [now, setNow] = useState(() => Date.now() + offset);
+  const fired = useRef(false);
+  const expire = useRef(onExpire);
+  useEffect(() => {
+    expire.current = onExpire;
+  });
+  useEffect(() => {
+    const id = setInterval(() => {
+      const t = Date.now() + offset;
+      setNow(t);
+      // Small grace period so the server agrees the time is up.
+      if (t >= deadline + 500 && !fired.current) {
+        fired.current = true;
+        expire.current();
+      }
+    }, 250);
+    return () => clearInterval(id);
+  }, [deadline, offset]);
+  const left = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const urgent = left <= 15;
+  return (
+    <div className="flex items-center justify-between rounded-2xl bg-ink-800/80 px-4 py-2">
+      <span className="text-sm text-cream/70">{label}</span>
+      <span className={`font-display text-2xl tabular-nums ${urgent ? "text-coral" : ""}`}>
+        {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}
+      </span>
+    </div>
+  );
+}
+
+function Preview({
+  evaluation,
+  score,
+  known,
+  language,
+}: {
+  evaluation: ReturnType<typeof evaluatePlacement> | null;
+  score: number | null;
+  known: Record<string, { nl: boolean; en: boolean }>;
+  language: string;
+}) {
+  if (!evaluation) return <p className="text-sm text-cream/50">Leg stenen op het bord.</p>;
+  if (!evaluation.ok) return <p className="text-sm text-cream/60">{evaluation.error.message}</p>;
+  return (
+    <ul className="flex flex-wrap gap-2">
+      {evaluation.value.words.map((w, i) => {
+        const k = known[w.key];
+        const valid = k && ((language !== "en" && k.nl) || (language !== "nl" && k.en));
+        return (
+          <li
+            key={i}
+            className={`rounded-lg px-2 py-1 font-display text-sm ${
+              k === undefined ? "bg-ink-700 text-cream/70" : valid ? "bg-mint/20 text-mint" : "bg-coral/20 text-coral"
+            }`}
+          >
+            {w.display} <span className="opacity-70">{w.score}</span>
+          </li>
+        );
+      })}
+      {score !== null && <li className="ml-auto font-display text-sm text-sun">= {score}</li>}
+    </ul>
+  );
+}
+
+function DisputePanel({
+  view,
+  names,
+  canVoteFor,
+  onVote,
+}: {
+  view: GameView;
+  names: Record<string, string>;
+  canVoteFor: (playerId: string) => boolean;
+  onVote: (playerId: string, approve: boolean) => void;
+}) {
+  const dispute = view.dispute!;
+  const voters = view.players.filter((p) => !p.resigned && p.id !== dispute.playerId);
+  return (
+    <div className="flex flex-col gap-3 rounded-3xl bg-coral/10 p-4 ring-1 ring-coral/40">
+      <p className="font-display text-lg">
+        {names[dispute.playerId]} vindt dat <b>{dispute.words.map((w) => w.display).join(", ")}</b> moet tellen.
+      </p>
+      <ul className="flex flex-col gap-2">
+        {voters.map((v) => {
+          const vote = dispute.votes[v.id];
+          return (
+            <li key={v.id} className="flex items-center justify-between">
+              <span>{names[v.id]}</span>
+              {vote !== undefined ? (
+                <span className={vote ? "text-mint" : "text-coral"}>{vote ? "Telt" : "Nee"}</span>
+              ) : canVoteFor(v.id) ? (
+                <span className="flex gap-2">
+                  <button onClick={() => onVote(v.id, true)} className="rounded-lg bg-mint/80 px-3 py-1 font-semibold text-ink-950">
+                    Telt!
+                  </button>
+                  <button onClick={() => onVote(v.id, false)} className="rounded-lg bg-coral/80 px-3 py-1 font-semibold text-ink-950">
+                    Nee
+                  </button>
+                </span>
+              ) : (
+                <span className="text-cream/40">denkt na…</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="text-xs text-cream/50">Meerderheid beslist. Gelijkspel = afgewezen.</p>
+    </div>
+  );
+}
+
+function EndScreen({ view, names, onClose, actions }: { view: GameView; names: Record<string, string>; onClose: () => void; actions?: ReactNode }) {
+  const ranking = standings(view);
+  const best = view.moves.reduce<{ score: number; text: string; who: string } | null>((acc, m) => {
+    if (m.type !== "play" || (acc && acc.score >= m.score)) return acc;
+    return { score: m.score, text: m.words.map((w) => w.display).join(", "), who: names[m.playerId] };
+  }, null);
+  const reason = { out: "Iemand speelde de laatste steen.", scoreless: "Iedereen paste twee keer.", resign: "Er bleef maar één speler over." }[
+    view.endReason ?? "out"
+  ];
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink-950/70 backdrop-blur-sm">
+      <div className="w-104 rounded-3xl bg-ink-800 p-8 shadow-2xl">
+        <p className="font-display text-3xl">
+          {view.winnerIds.map((id) => names[id]).join(" & ")} {view.winnerIds.length > 1 ? "winnen" : "wint"}! 🎉
+        </p>
+        <p className="mt-1 text-sm text-cream/50">{reason}</p>
+        <ol className="mt-6 flex flex-col gap-2">
+          {ranking.map((r) => (
+            <li key={r.playerId} className="flex justify-between font-display text-lg">
+              <span>
+                {r.rank}. {names[r.playerId]} {r.resigned && <span className="text-sm text-cream/40">(opgegeven)</span>}
+              </span>
+              <span className="tabular-nums">{r.score}</span>
+            </li>
+          ))}
+        </ol>
+        {best && (
+          <p className="mt-6 rounded-2xl bg-sun/10 px-4 py-3 text-sm">
+            Beste zet: <b>{best.text}</b> door {best.who} (+{best.score})
+          </p>
+        )}
+        <div className="mt-6 flex gap-2">
+          {actions}
+          <Button onClick={onClose}>Bekijk het bord</Button>
+        </div>
+      </div>
+    </div>
+  );
+}

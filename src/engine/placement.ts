@@ -37,8 +37,8 @@ const err = (code: string, message: string): { ok: false; error: GameError } => 
  * return every word it forms with its score. Does NOT check the dictionary.
  */
 export function evaluatePlacement(
-  state: GameState,
-  player: PlayerState,
+  state: Pick<GameState, "settings" | "board" | "turn">,
+  player: Pick<PlayerState, "id" | "rack">,
   placements: Placement[],
 ): Result<EvaluatedPlay> {
   const layout = getLayout(state.settings.layoutId);

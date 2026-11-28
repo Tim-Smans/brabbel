@@ -8,7 +8,7 @@ import { OnlineGame } from "./OnlineGame";
 export default function GamePage({ params }: PageProps<"/game/[id]">) {
   return (
     <main className="flex flex-1 flex-col">
-      <Header />
+      <Header mode="locked" />
       <Suspense fallback={<p className="p-8 text-center text-cream/50">Spel laden…</p>}>
         <Game params={params} />
       </Suspense>

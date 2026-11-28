@@ -16,7 +16,8 @@ export async function signInWithDiscord(formData: FormData) {
     provider: "discord",
     options: {
       redirectTo: `${proto}://${host}/auth/callback?next=${encodeURIComponent(next)}`,
-      scopes: "identify",
+      // "guilds": which servers you're in, so friends from your Discord find each other.
+      scopes: "identify guilds",
     },
   });
   if (error || !data.url) redirect("/login?error=auth");

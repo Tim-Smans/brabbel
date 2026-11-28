@@ -1,18 +1,27 @@
 import "server-only";
 import type { User } from "@supabase/supabase-js";
 import { eq } from "drizzle-orm";
+import { cache } from "react";
 import { getDb, schema } from "@/db";
 import { createSupabaseServer } from "@/lib/supabase/server";
 
-/** The logged-in player's profile, or null. Verifies the JWT, never trust the cookie alone. */
-export async function getCurrentUser(): Promise<schema.Profile | null> {
+/**
+ * The logged-in user's id, or null. Verifies the JWT (locally, with the
+ * project's signing key), never trusts the cookie alone. Cached per request.
+ */
+export const getCurrentUserId = cache(async (): Promise<string | null> => {
   const supabase = await createSupabaseServer();
   const { data } = await supabase.auth.getClaims();
-  const id = data?.claims?.sub;
+  return data?.claims?.sub ?? null;
+});
+
+/** The logged-in player's profile, or null. Cached per request (layout + page share it). */
+export const getCurrentUser = cache(async (): Promise<schema.Profile | null> => {
+  const id = await getCurrentUserId();
   if (!id) return null;
   const [profile] = await getDb().select().from(schema.profiles).where(eq(schema.profiles.id, id)).limit(1);
   return profile ?? null;
-}
+});
 
 /** Create the profile on first login; refresh name and avatar from Discord afterwards. */
 export async function syncProfile(user: User): Promise<schema.Profile> {

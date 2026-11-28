@@ -94,7 +94,7 @@ function Cell({
       style={{ fontSize: "calc(var(--cell) * 0.56)" }}
     >
       {placed ? (
-        <TileFace letter={placed.letter} points={placed.points} isBlank={placed.isBlank} recent={recent} />
+        <TileFace letter={placed.letter} points={placed.points} isBlank={placed.isBlank} recent={recent} className={recent ? "animate-pop" : ""} />
       ) : pending ? (
         <PendingOnBoard tileId={pending.tile.id} pending={pending} interactive={interactive} />
       ) : ghost ? (
@@ -124,6 +124,7 @@ function PendingOnBoard({ tileId, pending, interactive }: { tileId: string; pend
         isBlank={pending.tile.letter === null}
         pending
         dimmed={isDragging}
+        className="animate-pop"
       />
     </div>
   );

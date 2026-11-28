@@ -3,18 +3,24 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { signOut } from "@/app/auth/actions";
 import { createLobbyAction, goToLobbyAction } from "@/app/lobby/actions";
-import { Avatar } from "@/components/Header";
+import { Avatar } from "@/components/Avatar";
+import { Header } from "@/components/Header";
 import { Logo } from "@/components/Logo";
 import { getCurrentUser } from "@/lib/auth";
 import { listGamesFor } from "@/lib/games";
+import { friendsOverview } from "@/lib/social";
+import { FriendsStrip } from "@/components/social/FriendsStrip";
 
 export default function Home() {
   return (
-    <main className="flex flex-1 flex-col items-center gap-10 p-8 pt-16">
-      <Logo />
-      <Suspense fallback={<p className="text-cream/50">Even laden…</p>}>
-        <Dashboard />
-      </Suspense>
+    <main className="flex flex-1 flex-col">
+      <Header hideLogo />
+      <div className="flex flex-1 flex-col items-center gap-10 p-8 pt-8">
+        <Logo />
+        <Suspense fallback={<p className="text-cream/50">Even laden…</p>}>
+          <Dashboard />
+        </Suspense>
+      </div>
     </main>
   );
 }
@@ -22,7 +28,7 @@ export default function Home() {
 async function Dashboard() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  const games = await listGamesFor(user.id);
+  const [games, friends] = await Promise.all([listGamesFor(user.id), friendsOverview(user.id)]);
   const running = games.filter((g) => g.status === "playing");
   const finished = games.filter((g) => g.status === "ended").slice(0, 5);
 
@@ -67,6 +73,8 @@ async function Dashboard() {
           <span className="text-sm text-cream/60">Samen op één scherm</span>
         </Link>
       </div>
+
+      <FriendsStrip friends={friends.friends} incoming={friends.incoming.length} />
 
       {running.length > 0 && (
         <section>

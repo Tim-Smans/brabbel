@@ -9,7 +9,7 @@ import { LobbyRoom } from "./LobbyRoom";
 export default function LobbyPage({ params }: PageProps<"/lobby/[code]">) {
   return (
     <main className="flex flex-1 flex-col">
-      <Header />
+      <Header mode="locked" />
       <Suspense fallback={<p className="p-8 text-center text-cream/50">Lobby laden…</p>}>
         <Lobby params={params} />
       </Suspense>
@@ -27,7 +27,7 @@ async function Lobby({ params }: { params: PageProps<"/lobby/[code]">["params"] 
   // Opening an invite link means you want to play: join on the server before
   // rendering, so it never depends on client effects.
   const member = lobby.players.some((p) => p.id === user.id);
-  if (!member && lobby.status === "open" && lobby.players.length < MAX_LOBBY_PLAYERS) {
+  if (!member && lobby.status === "open" && lobby.players.length + lobby.bots.length < MAX_LOBBY_PLAYERS) {
     try {
       await joinLobby(code, user.id);
       lobby = (await getLobbyView(code)) ?? lobby;

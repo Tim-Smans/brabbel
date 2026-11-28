@@ -17,6 +17,8 @@ import { BlankPicker } from "./BlankPicker";
 import { Board, type PendingTile } from "./Board";
 import { Rack } from "./Rack";
 import { MoveLog, Scoreboard } from "./Scoreboard";
+import { MoveFlash } from "./MoveFlash";
+import { setMuted, sfx, useMuted } from "./sound";
 import { TileFace } from "./Tile";
 import type { useWordCheck } from "./useWordCheck";
 
@@ -37,8 +39,16 @@ export interface GameTableProps {
   clockOffset?: number;
   /** Extra buttons on the end screen. */
   endActions?: ReactNode;
+  /** Extra content on the end screen, above the buttons (e.g. rating changes). */
+  endSummary?: ReactNode;
   /** Brabbelboek words to show (local sessions). */
   brabbelboek?: Set<string>;
+  /** Show online dots next to players (online games). */
+  showPresence?: boolean;
+  /** Extra content at the bottom of the sidebar, e.g. the chat. */
+  sidebarExtra?: ReactNode;
+  /** Online: chime and a tab title when it becomes your turn. */
+  notifyTurn?: boolean;
 }
 
 type Notice = { tone: "info" | "error" | "good"; text: string } | null;
@@ -53,7 +63,11 @@ export function GameTable({
   handoff = false,
   clockOffset = 0,
   endActions,
+  endSummary,
   brabbelboek,
+  showPresence = false,
+  sidebarExtra,
+  notifyTurn = false,
 }: GameTableProps) {
   const [pendingState, setPendingState] = useState<{ turn: number; map: Map<string, { index: number; blankLetter?: string }> }>({
     turn: view.turn,
@@ -128,6 +142,41 @@ export function GameTable({
     if (previewKeyString) ensure(previewKeyString.split(",")).catch(() => {});
   }, [previewKeyString, ensure]);
 
+  // --- sound, banner and "your turn" -----------------------------------------
+
+  const muted = useMuted();
+  // Moves made before this page opened don't get a banner.
+  const [initialMoves] = useState(view.moves.length);
+  const lastMove = view.moves.length > initialMoves ? view.moves.at(-1) : undefined;
+
+  const seenMoves = useRef(view.moves.length);
+  useEffect(() => {
+    if (view.moves.length <= seenMoves.current) {
+      seenMoves.current = view.moves.length;
+      return;
+    }
+    seenMoves.current = view.moves.length;
+    const last = view.moves.at(-1);
+    if (last?.type === "play") {
+      if (last.bonuses.bingo > 0) sfx.bingo();
+      else sfx.play();
+    }
+  }, [view.moves]);
+
+  const wasMyTurn = useRef(isMyTurn);
+  useEffect(() => {
+    if (notifyTurn && isMyTurn && !wasMyTurn.current) sfx.yourTurn();
+    wasMyTurn.current = isMyTurn;
+  }, [isMyTurn, notifyTurn]);
+
+  useEffect(() => {
+    if (!notifyTurn) return;
+    document.title = isMyTurn ? "● Jouw beurt! — Brabbel" : "Brabbel";
+    return () => {
+      document.title = "Brabbel";
+    };
+  }, [isMyTurn, notifyTurn]);
+
   // --- actions -------------------------------------------------------------
 
   const run = async (action: GameAction, opts: { silent?: boolean } = {}) => {
@@ -146,6 +195,7 @@ export function GameTable({
     let text: Notice = null;
     for (const e of result.events) {
       if (e.type === "move-rejected") {
+        sfx.reject();
         text = { tone: "error", text: `${e.invalidWords.map((w) => w.display).join(", ")} staat niet in het woordenboek.` };
       } else if (e.type === "move-played") {
         setPendingState({ turn: -1, map: new Map() });
@@ -193,6 +243,7 @@ export function GameTable({
     }
     setPending((m) => new Map(m).set(tileId, { index, blankLetter: existingLetter }));
     setArmed(null);
+    sfx.place();
   };
 
   const returnTile = (tileId: string, slot?: number) => {
@@ -311,7 +362,7 @@ export function GameTable({
           </div>
 
           <aside className="flex w-80 flex-col gap-4">
-            <Scoreboard view={view} names={names} />
+            <Scoreboard view={view} names={names} showPresence={showPresence} />
 
             {playing && view.turnDeadline && (
               <Countdown
@@ -425,9 +476,17 @@ export function GameTable({
             )}
 
             <MoveLog moves={view.moves} names={names} />
+            <button
+              onClick={() => setMuted(!muted)}
+              className="self-end text-xs text-cream/40 hover:text-cream"
+              title={muted ? "Geluid aanzetten" : "Geluid uitzetten"}
+            >
+              {muted ? "🔇 Geluid uit" : "🔊 Geluid aan"}
+            </button>
             {brabbelboek && brabbelboek.size > 0 && (
               <p className="text-xs text-cream/50">Brabbelboek: {[...brabbelboek].map((k) => k.replaceAll("Ĳ", "IJ")).join(", ")}</p>
             )}
+            {sidebarExtra}
           </aside>
         </div>
 
@@ -438,6 +497,8 @@ export function GameTable({
             </div>
           )}
         </DragOverlay>
+
+        {lastMove && <MoveFlash key={view.moves.length} move={lastMove} names={names} />}
 
         {blankPrompt && (
           <BlankPicker
@@ -451,7 +512,9 @@ export function GameTable({
           />
         )}
 
-        {view.status === "ended" && showEnd && <EndScreen view={view} names={names} onClose={() => setShowEnd(false)} actions={endActions} />}
+        {view.status === "ended" && showEnd && (
+          <EndScreen view={view} names={names} onClose={() => setShowEnd(false)} actions={endActions} summary={endSummary} />
+        )}
       </div>
     </DndContext>
   );
@@ -603,7 +666,19 @@ function DisputePanel({
   );
 }
 
-function EndScreen({ view, names, onClose, actions }: { view: GameView; names: Record<string, string>; onClose: () => void; actions?: ReactNode }) {
+function EndScreen({
+  view,
+  names,
+  onClose,
+  actions,
+  summary,
+}: {
+  view: GameView;
+  names: Record<string, string>;
+  onClose: () => void;
+  actions?: ReactNode;
+  summary?: ReactNode;
+}) {
   const ranking = standings(view);
   const best = view.moves.reduce<{ score: number; text: string; who: string } | null>((acc, m) => {
     if (m.type !== "play" || (acc && acc.score >= m.score)) return acc;
@@ -635,6 +710,7 @@ function EndScreen({ view, names, onClose, actions }: { view: GameView; names: R
             Beste zet: <b>{best.text}</b> door {best.who} (+{best.score})
           </p>
         )}
+        {summary}
         <div className="mt-6 flex gap-2">
           {actions}
           <Button onClick={onClose}>Bekijk het bord</Button>

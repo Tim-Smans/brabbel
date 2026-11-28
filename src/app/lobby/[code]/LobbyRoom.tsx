@@ -1,12 +1,25 @@
 "use client";
 import { unstable_rethrow, useRouter } from "next/navigation";
 import { useCallback, useState, useTransition } from "react";
-import { DEFAULT_FEATURES, type FeatureFlags, type Language } from "@/engine";
-import { Avatar } from "@/components/Header";
+import { BOT_LEVELS, botLevel, DEFAULT_FEATURES, type FeatureFlags, type Language } from "@/engine";
+import { BOT_INFO, botName } from "@/lib/bots";
+import { Avatar } from "@/components/Avatar";
 import { GameOptions } from "@/components/game/GameOptions";
-import { useRealtimePing } from "@/components/useRealtimePing";
+import { ChatPanel } from "@/components/social/ChatPanel";
+import { InviteFriends } from "@/components/social/InviteFriends";
+import { OnlineDot } from "@/components/social/liveStore";
+import { useRealtime } from "@/components/useRealtimePing";
 import { MAX_LOBBY_PLAYERS, TURN_TIMER_OPTIONS, type LobbyView } from "@/lib/types";
-import { getLobbyAction, joinLobbyAction, leaveLobbyAction, setReadyAction, startGameAction, updateSettingsAction } from "../actions";
+import {
+  addBotAction,
+  getLobbyAction,
+  joinLobbyAction,
+  leaveLobbyAction,
+  removeBotAction,
+  setReadyAction,
+  startGameAction,
+  updateSettingsAction,
+} from "../actions";
 
 const timerLabel = (s: number) => (s === 0 ? "Geen" : s < 60 ? `${s}s` : `${s / 60} min`);
 
@@ -21,7 +34,8 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
   const isHost = lobby.hostId === me;
   const self = lobby.players.find((p) => p.id === me);
   const others = lobby.players.filter((p) => p.id !== lobby.hostId);
-  const canStart = isHost && lobby.players.length >= 2 && others.every((p) => p.ready);
+  const seats = lobby.players.length + lobby.bots.length;
+  const canStart = isHost && seats >= 2 && others.every((p) => p.ready);
 
   const refresh = useCallback(async () => {
     const result = await getLobbyAction(lobby.code);
@@ -31,9 +45,13 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
     if (result.value.gameId && result.value.players.some((p) => p.id === me)) router.push(`/game/${result.value.gameId}`);
   }, [lobby.code, me, router]);
 
-  useRealtimePing(`lobby:${lobby.id}`, (payload) => {
-    if (typeof payload.gameId === "string" && isMember) router.push(`/game/${payload.gameId}`);
-    else refresh();
+  const [chatPing, setChatPing] = useState(0);
+  useRealtime(`lobby:${lobby.id}`, {
+    update: (payload) => {
+      if (typeof payload.gameId === "string" && isMember) router.push(`/game/${payload.gameId}`);
+      else void refresh();
+    },
+    chat: () => setChatPing((n) => n + 1),
   });
 
   const act = (fn: () => Promise<{ ok: boolean; error?: string }>) =>
@@ -65,7 +83,7 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
   };
 
   return (
-    <div className="flex flex-1 items-start justify-center gap-8 p-8">
+    <div className="flex flex-1 items-start justify-center gap-6 p-8">
       <section className="flex w-96 flex-col gap-5 rounded-3xl bg-ink-800/80 p-6 shadow-2xl ring-1 ring-white/5">
         <div>
           <p className="text-sm text-cream/60">Lobbycode</p>
@@ -77,7 +95,7 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
 
         <div>
           <p className="mb-2 font-display text-lg">
-            Spelers <span className="text-cream/50">{lobby.players.length}/{MAX_LOBBY_PLAYERS}</span>
+            Spelers <span className="text-cream/50">{seats}/{MAX_LOBBY_PLAYERS}</span>
           </p>
           <ul className="flex flex-col gap-2">
             {lobby.players.map((p) => (
@@ -85,8 +103,9 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
                 <span className="flex items-center gap-3">
                   <Avatar url={p.avatarUrl} name={p.displayName} />
                   <span>
-                    <span className="block font-display">
+                    <span className="flex items-center gap-1.5 font-display">
                       {p.displayName} {p.id === lobby.hostId && <span title="Host">👑</span>}
+                      <OnlineDot userId={p.id} />
                     </span>
                     <span className="text-xs text-cream/50">@{p.username}</span>
                   </span>
@@ -96,18 +115,58 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
                 )}
               </li>
             ))}
-            {Array.from({ length: MAX_LOBBY_PLAYERS - lobby.players.length }, (_, i) => (
+            {lobby.bots.map((id) => (
+              <li key={id} className="flex items-center justify-between rounded-2xl bg-sky/10 px-3 py-2 ring-1 ring-sky/20">
+                <span className="flex items-center gap-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-sky/30 text-lg">🤖</span>
+                  <span>
+                    <span className="block font-display">{botName(id).replace("🤖 ", "")}</span>
+                    <span className="text-xs text-cream/50">Bot · {BOT_INFO[botLevel(id)].label}</span>
+                  </span>
+                </span>
+                {isHost ? (
+                  <button
+                    onClick={() => act(() => removeBotAction(lobby.code, id))}
+                    className="px-2 text-cream/40 hover:text-coral"
+                    aria-label="Bot verwijderen"
+                  >
+                    ✕
+                  </button>
+                ) : (
+                  <span className="text-sm font-semibold text-mint">Klaar</span>
+                )}
+              </li>
+            ))}
+            {Array.from({ length: MAX_LOBBY_PLAYERS - seats }, (_, i) => (
               <li key={`empty-${i}`} className="rounded-2xl border border-dashed border-white/10 px-3 py-3 text-sm text-cream/30">
                 Vrije plek
               </li>
             ))}
           </ul>
+          {isHost && seats < MAX_LOBBY_PLAYERS && (
+            <div className="mt-3">
+              <p className="mb-1.5 text-xs text-cream/50">Bot toevoegen</p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {BOT_LEVELS.map((level) => (
+                  <button
+                    key={level}
+                    disabled={pending}
+                    title={BOT_INFO[level].blurb}
+                    onClick={() => act(() => addBotAction(lobby.code, level))}
+                    className="rounded-xl bg-ink-700 px-2 py-1.5 text-sm transition hover:bg-sky/80 hover:text-ink-950"
+                  >
+                    🤖 {BOT_INFO[level].name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {error && <p className="rounded-2xl bg-coral/15 px-4 py-3 text-sm text-coral">{error}</p>}
 
         {!isMember ? (
-          lobby.players.length < MAX_LOBBY_PLAYERS && lobby.status === "open" ? (
+          seats < MAX_LOBBY_PLAYERS && lobby.status === "open" ? (
             <BigButton disabled={pending} onClick={() => act(() => joinLobbyAction(lobby.code))}>
               Doe mee!
             </BigButton>
@@ -116,7 +175,7 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
           )
         ) : isHost ? (
           <BigButton disabled={!canStart || pending} onClick={() => act(() => startGameAction(lobby.code))}>
-            {lobby.players.length < 2 ? "Wacht op vrienden…" : canStart ? "Start het spel!" : "Wacht tot iedereen klaar is"}
+            {seats < 2 ? "Wacht op vrienden of voeg een bot toe…" : canStart ? "Start het spel!" : "Wacht tot iedereen klaar is"}
           </BigButton>
         ) : (
           <BigButton disabled={pending} tone={self?.ready ? "plain" : "primary"} onClick={() => act(() => setReadyAction(lobby.code, !self?.ready))}>
@@ -160,6 +219,24 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
           </div>
         </fieldset>
       </section>
+
+      {isMember && (
+        <section className="flex w-80 flex-col gap-4">
+          {lobby.status === "open" && (
+            <div className="rounded-3xl bg-ink-800/60 p-5 ring-1 ring-white/5">
+              <InviteFriends lobbyId={lobby.id} inLobby={lobby.players.map((p) => p.id)} />
+            </div>
+          )}
+          <ChatPanel
+            lobbyId={lobby.id}
+            me={me}
+            names={Object.fromEntries(lobby.players.map((p) => [p.id, p.displayName]))}
+            order={lobby.players.map((p) => p.id)}
+            ping={chatPing}
+            className="h-96"
+          />
+        </section>
+      )}
     </div>
   );
 }

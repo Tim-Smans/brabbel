@@ -1,18 +1,23 @@
 import "server-only";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { asc, desc, eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { applyAction, standings, viewForPlayer, type GameAction, type GameEvent, type GameState, type Placement } from "@/engine";
+import { applyAction, isBotId, pendingBotVotes, viewForPlayer, type GameAction, type GameEvent, type GameState, type Placement } from "@/engine";
+import { botName } from "@/lib/bots";
+import { computeBotAction } from "@/lib/botRunner";
 import { serverLexicon } from "@/lib/lexicon";
 import { gameTopic, notify } from "@/lib/realtime";
-import type { ActionOutcome, OnlineGameView, PlayerInfo } from "@/lib/types";
+import { finalizeGame } from "@/lib/stats";
+import type { ActionOutcome, GamePlayerInfo, OnlineGameView } from "@/lib/types";
 
-async function playerInfo(gameId: string): Promise<PlayerInfo[]> {
+async function playerInfo(gameId: string): Promise<GamePlayerInfo[]> {
   return getDb()
     .select({
       id: schema.profiles.id,
       displayName: schema.profiles.displayName,
       username: schema.profiles.username,
       avatarUrl: schema.profiles.avatarUrl,
+      ratingBefore: schema.gamePlayers.ratingBefore,
+      ratingAfter: schema.gamePlayers.ratingAfter,
     })
     .from(schema.gamePlayers)
     .innerJoin(schema.profiles, eq(schema.profiles.id, schema.gamePlayers.userId))
@@ -20,17 +25,34 @@ async function playerInfo(gameId: string): Promise<PlayerInfo[]> {
     .orderBy(asc(schema.gamePlayers.seat));
 }
 
-function toView(id: string, version: number, state: GameState, viewerId: string, players: PlayerInfo[]): OnlineGameView {
+function toView(
+  game: { id: string; lobbyId: string | null },
+  version: number,
+  state: GameState,
+  viewerId: string,
+  players: GamePlayerInfo[],
+): OnlineGameView {
   const isPlayer = state.players.some((p) => p.id === viewerId);
-  return { id, version, view: viewForPlayer(state, isPlayer ? viewerId : null), players, serverNow: Date.now() };
+  return {
+    id: game.id,
+    lobbyId: game.lobbyId,
+    version,
+    view: viewForPlayer(state, isPlayer ? viewerId : null),
+    players,
+    serverNow: Date.now(),
+  };
 }
 
 /** Anyone logged in may watch; only players see their own rack. */
 export async function loadGame(gameId: string, viewerId: string): Promise<OnlineGameView | null> {
   if (!/^[0-9a-f-]{36}$/i.test(gameId)) return null;
-  const [game] = await getDb().select().from(schema.games).where(eq(schema.games.id, gameId)).limit(1);
+  // Both queries at once: halves the wait for every refresh after a ping.
+  const [[game], players] = await Promise.all([
+    getDb().select().from(schema.games).where(eq(schema.games.id, gameId)).limit(1),
+    playerInfo(gameId),
+  ]);
   if (!game) return null;
-  return toView(game.id, game.version, game.state, viewerId, await playerInfo(game.id));
+  return toView(game, game.version, game.state, viewerId, players);
 }
 
 export async function brabbelboekKeys(): Promise<Set<string>> {
@@ -41,7 +63,28 @@ export async function brabbelboekKeys(): Promise<Set<string>> {
 export async function performAction(gameId: string, userId: string, raw: unknown): Promise<ActionOutcome> {
   const action = sanitizeAction(raw, userId);
   if (!action) return { ok: false, error: { code: "bad-action", message: "Ongeldige actie." } };
+  return mutateGame(gameId, userId, () => action);
+}
 
+/** Any player's client may ask the server to play the bot whose turn it is. */
+export async function playBotTurn(gameId: string, userId: string): Promise<ActionOutcome> {
+  return mutateGame(gameId, userId, (state, brabbelboek) => {
+    const current = state.players[state.currentPlayerIndex]?.id;
+    if (state.status !== "playing" || !current || !isBotId(current)) return null;
+    return computeBotAction(state, current, brabbelboek);
+  });
+}
+
+/**
+ * Lock the game row, decide an action from the fresh state, apply it, let bots
+ * vote on any dispute it opened, save, then ping the other players.
+ */
+async function mutateGame(
+  gameId: string,
+  userId: string,
+  decide: (state: GameState, brabbelboek: Set<string>) => GameAction | null,
+): Promise<ActionOutcome> {
+  if (!/^[0-9a-f-]{36}$/i.test(gameId)) return { ok: false, error: { code: "not-found", message: "Dit spel bestaat niet." } };
   const brabbelboek = await brabbelboekKeys();
   const db = getDb();
 
@@ -52,11 +95,23 @@ export async function performAction(gameId: string, userId: string, raw: unknown
       return { ok: false as const, error: { code: "not-a-player", message: "Je speelt niet mee in dit spel." } };
     }
 
-    const applied = applyAction(game.state, action, { now: Date.now(), lexicon: serverLexicon, brabbelboek });
+    const action = decide(game.state, brabbelboek);
+    if (!action) return { ok: false as const, error: { code: "nothing-to-do", message: "Er valt nu niets te doen." } };
+
+    const ctx = { now: Date.now(), lexicon: serverLexicon, brabbelboek };
+    const applied = applyAction(game.state, action, ctx);
     if (!applied.ok) return applied;
+    let state = applied.state;
+    const events = [...applied.events];
+    for (const vote of pendingBotVotes(state, ctx)) {
+      const r = applyAction(state, vote, ctx);
+      if (r.ok) {
+        state = r.state;
+        events.push(...r.events);
+      }
+    }
 
     // A rejected play only changes lastRejection; still a new version for the player.
-    const state = applied.state;
     const version = game.version + 1;
     const ended = state.status === "ended";
     await tx
@@ -64,20 +119,20 @@ export async function performAction(gameId: string, userId: string, raw: unknown
       .set({ state, version, status: ended ? "ended" : "playing", updatedAt: new Date(), ...(ended ? { endedAt: new Date() } : {}) })
       .where(eq(schema.games.id, gameId));
 
-    await sideEffects(tx, gameId, state, applied.events);
-    return { ok: true as const, state, version, events: applied.events };
+    await sideEffects(tx, gameId, state, events);
+    return { ok: true as const, state, version, lobbyId: game.lobbyId, events };
   });
 
   if (!result.ok) return result;
 
   // Others only need to know when the public state changed.
   const onlyRejected = result.events.every((e) => e.type === "move-rejected");
-  if (!onlyRejected) await notify(gameTopic(gameId), { version: result.version });
+  if (!onlyRejected) notify(gameTopic(gameId), { version: result.version });
 
   return {
     ok: true,
     events: result.events,
-    game: toView(gameId, result.version, result.state, userId, await playerInfo(gameId)),
+    game: toView({ id: gameId, lobbyId: result.lobbyId }, result.version, result.state, userId, await playerInfo(gameId)),
   };
 }
 
@@ -92,14 +147,7 @@ async function sideEffects(tx: Tx, gameId: string, state: GameState, events: Gam
         .values(e.words.map((w) => ({ key: w.key, display: w.display, addedBy: disputer, gameId })))
         .onConflictDoNothing();
     }
-    if (e.type === "game-ended") {
-      for (const s of standings(state)) {
-        await tx
-          .update(schema.gamePlayers)
-          .set({ finalScore: s.score, rank: s.rank })
-          .where(and(eq(schema.gamePlayers.gameId, gameId), eq(schema.gamePlayers.userId, s.playerId)));
-      }
-    }
+    if (e.type === "game-ended") await finalizeGame(tx, gameId, state);
   }
 }
 
@@ -165,7 +213,7 @@ export async function listGamesFor(userId: string) {
     updatedAt: g.updatedAt,
     myTurn: g.status === "playing" && g.state.players[g.state.currentPlayerIndex]?.id === userId,
     players: g.state.players.map((p) => ({
-      name: people.find((x) => x.gameId === g.id && x.id === p.id)?.displayName ?? "?",
+      name: isBotId(p.id) ? botName(p.id) : (people.find((x) => x.gameId === g.id && x.id === p.id)?.displayName ?? "?"),
       score: p.score,
       isWinner: g.state.winnerIds.includes(p.id),
     })),

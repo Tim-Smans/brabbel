@@ -15,6 +15,34 @@
       "when": 1795893510132,
       "tag": "0001_lobbies_games",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795895441762,
+      "tag": "0002_social",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795895941787,
+      "tag": "0003_stats",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795897294917,
+      "tag": "0004_lobby_bots",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795897973929,
+      "tag": "0005_discord_guilds",
+      "breakpoints": true
     }
   ]
 }

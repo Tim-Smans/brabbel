@@ -1,0 +1,1 @@
+ALTER TABLE "lobbies" ADD COLUMN "bots" jsonb DEFAULT '[]'::jsonb NOT NULL;

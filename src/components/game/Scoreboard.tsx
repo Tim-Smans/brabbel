@@ -1,6 +1,7 @@
 import type { GameView, MoveRecord } from "@/engine";
+import { OnlineDot } from "@/components/social/liveStore";
 
-export function Scoreboard({ view, names }: { view: GameView; names: Record<string, string> }) {
+export function Scoreboard({ view, names, showPresence = false }: { view: GameView; names: Record<string, string>; showPresence?: boolean }) {
   const current = view.players[view.currentPlayerIndex]?.id;
   return (
     <div className="rounded-3xl bg-ink-800/80 p-4 shadow-xl shadow-black/30 ring-1 ring-white/5">
@@ -15,6 +16,7 @@ export function Scoreboard({ view, names }: { view: GameView; names: Record<stri
               <span className="flex items-center gap-2">
                 <span className={`h-2 w-2 rounded-full ${active ? "bg-sun" : "bg-cream/20"}`} />
                 <span className="font-display text-lg">{names[p.id] ?? p.id}</span>
+                {showPresence && <OnlineDot userId={p.id} />}
                 {view.winnerIds.includes(p.id) && <span title="Winnaar">👑</span>}
               </span>
               <span className="font-display text-2xl tabular-nums">{p.score}</span>

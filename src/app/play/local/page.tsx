@@ -7,7 +7,7 @@ import { LocalGame } from "./LocalGame";
 export default function LocalPlayPage() {
   return (
     <main className="flex flex-1 flex-col">
-      <Header />
+      <Header mode="locked" />
       <Suspense fallback={null}>
         <Game />
       </Suspense>

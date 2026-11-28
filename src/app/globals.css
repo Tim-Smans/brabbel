@@ -40,7 +40,9 @@ body {
 /* A letter tile shaped like a little speech bubble. */
 .tile {
   position: relative;
-  display: inline-flex;
+  /* Block-level flex: an inline box without text (a blank) would sit on the
+     line's baseline and drop down. */
+  display: flex;
   align-items: center;
   justify-content: center;
   background: var(--cream);
@@ -52,6 +54,90 @@ body {
     0 0.12em 0 var(--cream-dark),
     0 0.3em 0.8em rgb(0 0 0 / 0.35);
 }
+/* --- animations --------------------------------------------------------- */
+
+@keyframes tile-pop {
+  0% {
+    transform: scale(0.3) rotate(-8deg);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.15) rotate(2deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0);
+  }
+}
+.animate-pop {
+  animation: tile-pop 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+@keyframes banner {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -12px);
+  }
+  8%,
+  80% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -12px);
+  }
+}
+.animate-banner {
+  animation: banner 3.4s ease-out both;
+}
+
+@keyframes bingo {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.3) rotate(-12deg);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.15) rotate(3deg);
+  }
+  28%,
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1) rotate(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+}
+.animate-bingo {
+  animation: bingo 3s ease-out both;
+}
+
+@keyframes confetti {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy)) rotate(var(--spin));
+  }
+}
+.confetti {
+  animation: confetti 1.6s cubic-bezier(0.1, 0.7, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pop {
+    animation-duration: 0.01s;
+  }
+  .confetti {
+    display: none;
+  }
+}
+
 .tile sub {
   position: absolute;
   /* Offsets are in this element's own (smaller) em. */

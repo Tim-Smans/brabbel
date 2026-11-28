@@ -29,12 +29,19 @@ export function TileFace({ letter, points, isBlank, pending, recent, selected, d
       ].join(" ")}
       style={style}
     >
-      <span
-        className={isBlank ? "text-coral" : ""}
-        style={{ fontSize: label.length > 1 ? "0.72em" : "1em", letterSpacing: label.length > 1 ? "-0.05em" : undefined }}
-      >
-        {label}
-      </span>
+      {letter === null ? (
+        // An unassigned blank (joker): a faint question mark.
+        <span className="text-ink-900/20" aria-label="Joker">
+          ?
+        </span>
+      ) : (
+        <span
+          className={isBlank ? "text-coral" : ""}
+          style={{ fontSize: label.length > 1 ? "0.72em" : "1em", letterSpacing: label.length > 1 ? "-0.05em" : undefined }}
+        >
+          {label}
+        </span>
+      )}
       {!isBlank && letter !== null && <sub>{points}</sub>}
     </span>
   );

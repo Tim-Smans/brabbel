@@ -5,10 +5,12 @@ import { friendsAction } from "@/app/social/actions";
 import { FriendsManager } from "@/app/friends/FriendsManager";
 import { Avatar } from "@/components/Avatar";
 import type { FriendsOverview } from "@/lib/types";
+import { FunPanel } from "@/components/fun/FunPanel";
 
-type Panel = "leaderboard" | "brabbelboek" | "friends" | "stats";
+type Panel = "leaderboard" | "brabbelboek" | "friends" | "stats" | "fun";
 
 const ITEMS: { id: Panel; label: string }[] = [
+  { id: "fun", label: "🎉 Gekkigheid" },
   { id: "friends", label: "Vrienden" },
   { id: "leaderboard", label: "Ranglijst" },
   { id: "brabbelboek", label: "Brabbelboek" },
@@ -40,6 +42,7 @@ export function InGameMenu() {
           {open === "brabbelboek" && <BrabbelboekPanel />}
           {open === "friends" && <FriendsPanel />}
           {open === "stats" && <StatsPanel />}
+          {open === "fun" && <FunPanel />}
         </Dialog>
       )}
     </>

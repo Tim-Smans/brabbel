@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import type { RealtimeChannel } from "@supabase/supabase-js";
 import { createSupabaseBrowser } from "@/lib/supabase/client";
 
 type Handler = (payload: Record<string, unknown>) => void;
@@ -10,9 +11,13 @@ type Handler = (payload: Record<string, unknown>) => void;
  * ping was missed while the laptop slept.
  *
  * Use one hook per topic: two subscriptions to the same topic share a channel.
+ *
+ * Returns `send(event, payload)` to broadcast to the other clients on the
+ * topic (not to yourself). Only send things everyone may see.
  */
 export function useRealtime(topic: string, handlers: Record<string, Handler>) {
   const ref = useRef(handlers);
+  const channelRef = useRef<RealtimeChannel | null>(null);
   useEffect(() => {
     ref.current = handlers;
   });
@@ -25,6 +30,7 @@ export function useRealtime(topic: string, handlers: Record<string, Handler>) {
       channel = channel.on("broadcast", { event }, (message) => ref.current[event]?.((message.payload as Record<string, unknown>) ?? {}));
     }
     channel.subscribe();
+    channelRef.current = channel;
 
     const onVisible = () => {
       if (document.visibilityState === "visible") ref.current.update?.({});
@@ -34,9 +40,14 @@ export function useRealtime(topic: string, handlers: Record<string, Handler>) {
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
+      channelRef.current = null;
       supabase.removeChannel(channel);
     };
   }, [topic, events]);
+
+  return useCallback((event: string, payload: Record<string, unknown>) => {
+    void channelRef.current?.send({ type: "broadcast", event, payload }).catch(() => {});
+  }, []);
 }
 
 /** Shorthand for the common case: refetch on "update". */

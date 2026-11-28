@@ -1,36 +1,50 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Brabbel
 
-## Getting Started
+Woorden leggen met je vrienden: een multiplayer woordspel met lobbies, realtime spelen, chat, vrienden, bots, ratings en een Brabbelboek met door de groep goedgekeurde woorden.
 
-First, run the development server:
+**Stack:** Next.js 16 (App Router, Cache Components) · TypeScript · Tailwind 4 · Supabase (Postgres, Auth met Discord, Realtime) · Drizzle ORM · Vitest · Vercel.
+
+## Structuur
+
+| Map | Wat |
+|---|---|
+| `src/engine/` | Spelregels als pure TypeScript: bord, zak, validatie, score, betwisten, bot. Geen React, geen database. |
+| `src/lib/` | Serverlogica: lobbies, spellen, statistieken, vrienden, realtime-pings, woordenlijsten. |
+| `src/app/` | Pagina's en server actions. |
+| `src/components/` | UI: bord, rek, speltafel, chat, menu. |
+| `data/words/` | Genormaliseerde woordenlijsten (zie `data/words/LICENSE.md`). |
+| `drizzle/` | Databasemigraties. |
+
+De server is de baas: alle spelstatus (zak, rekken) staat alleen in Postgres. Na elke wijziging stuurt de server een realtime-ping met alleen een versienummer; elke speler haalt daarna zijn eigen afgeschermde beeld op.
+
+## Lokaal draaien
 
 ```bash
+cp .env.example .env.local   # en vul in
+npm install
+npm run db:migrate
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+In `npm run dev` draait de app op een **lokale in-memory database** (PGlite) in plaats van Supabase-Postgres: elke herstart begint leeg, en `db:migrate` is dan niet nodig. Inloggen met Discord en realtime lopen nog wel via Supabase. Zet `DEV_DB=remote` in `.env.local` om in dev toch `DATABASE_URL` te gebruiken.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Op de loginpagina staat in dev een knop **Log in als Tester**: een vast testaccount (alleen in development), handig om in een incognitovenster tegen jezelf te spelen.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Handige scripts: `npm test`, `npm run typecheck`, `npm run lint`, `npm run db:generate` (na een schemawijziging), `npm run db:studio`.
 
-## Learn More
+Woordenlijsten opnieuw bouwen (alleen bij een nieuwe bronversie):
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+node scripts/build-wordlists.mts <opentaal-wordlist.txt> <enable1.txt>
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Deployen (Vercel)
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+1. Importeer de repo in Vercel. `vercel.json` zet de functies in Frankfurt (`fra1`), naast de Supabase-database.
+2. Zet de environment variables uit `.env.example`: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `DATABASE_URL` (transaction pooler, poort 6543).
+3. Supabase → Authentication → URL Configuration: Site URL = productie-URL, en voeg `https://<domein>/**` toe aan Redirect URLs.
+4. Nieuwe migraties draai je lokaal met `npm run db:migrate` (de database is dezelfde).
 
-## Deploy on Vercel
+## Credits
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Nederlandse woorden: [OpenTaal](https://opentaal.org) (BSD / CC BY 3.0). Engelse woorden: ENABLE (publiek domein).

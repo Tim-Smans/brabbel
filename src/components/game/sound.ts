@@ -50,6 +50,8 @@ export const sfx = {
   },
   /** Seven tiles at once! */
   bingo: () => [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, i * 0.09, 0.35, "triangle", 0.09)),
+  /** A chat message came in. */
+  chat: () => tone(880, 0, 0.09, "sine", 0.06),
   /** Word not accepted. */
   reject: () => tone(180, 0, 0.25, "sawtooth", 0.06, 120),
 };

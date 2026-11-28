@@ -18,6 +18,7 @@ import { Board, type PendingTile } from "./Board";
 import { Rack } from "./Rack";
 import { MoveLog, Scoreboard } from "./Scoreboard";
 import { MoveFlash } from "./MoveFlash";
+import { FlowColumns } from "./FlowColumns";
 import { setMuted, sfx, useMuted } from "./sound";
 import { TileFace } from "./Tile";
 import type { useWordCheck } from "./useWordCheck";
@@ -45,10 +46,16 @@ export interface GameTableProps {
   brabbelboek?: Set<string>;
   /** Show online dots next to players (online games). */
   showPresence?: boolean;
-  /** Extra content at the bottom of the sidebar, e.g. the chat. */
+  /** Extra content at the bottom of the sidebar. */
   sidebarExtra?: ReactNode;
+  /** Content left of the board, e.g. the chat. */
+  leftPanel?: ReactNode;
   /** Online: chime and a tab title when it becomes your turn. */
   notifyTurn?: boolean;
+  /** Online: cells where the current (other) player has tiles down this turn, letters hidden. */
+  opponentDraft?: Set<number>;
+  /** Online: called with the cells of the viewer's own tiles on the board this turn. */
+  onDraftChange?: (turn: number, cells: number[]) => void;
 }
 
 type Notice = { tone: "info" | "error" | "good"; text: string } | null;
@@ -67,7 +74,10 @@ export function GameTable({
   brabbelboek,
   showPresence = false,
   sidebarExtra,
+  leftPanel,
   notifyTurn = false,
+  opponentDraft,
+  onDraftChange,
 }: GameTableProps) {
   const [pendingState, setPendingState] = useState<{ turn: number; map: Map<string, { index: number; blankLetter?: string }> }>({
     turn: view.turn,
@@ -91,11 +101,23 @@ export function GameTable({
   const isMyTurn = playing && current?.id === viewerId;
   const revealed = !handoff || revealedFor === viewerId;
   const canAct = isMyTurn && revealed && !busy;
+  // Laying tiles out is allowed any time during play (to prepare a move and
+  // check words); actually playing them waits for your turn. Not in hot-seat,
+  // where the screen belongs to whoever's turn it is.
+  const canArrange = playing && Boolean(me) && !me?.resigned && revealed && !busy && (isMyTurn || !handoff);
 
-  // Pending tiles belong to one turn; a new turn starts with an empty board selection.
-  const pending = pendingState.turn === view.turn ? pendingState.map : EMPTY;
+  // Hot-seat: pending tiles belong to one turn. Online they survive turns
+  // (you prepare during others' turns); tiles whose cell got taken or that left
+  // the rack drop out.
+  const keepAcrossTurns = !handoff;
+  const rawPending = keepAcrossTurns || pendingState.turn === view.turn ? pendingState.map : EMPTY;
+  const pending = useMemo(() => {
+    const rackIds = new Set(myRack.map((t) => t.id));
+    const valid = [...rawPending].filter(([tileId, p]) => rackIds.has(tileId) && !view.board[p.index]);
+    return valid.length === rawPending.size ? rawPending : new Map(valid);
+  }, [rawPending, myRack, view.board]);
   const setPending = (update: (m: Map<string, { index: number; blankLetter?: string }>) => Map<string, { index: number; blankLetter?: string }>) =>
-    setPendingState((s) => ({ turn: view.turn, map: update(s.turn === view.turn ? s.map : new Map()) }));
+    setPendingState((s) => ({ turn: view.turn, map: update(keepAcrossTurns || s.turn === view.turn ? s.map : new Map()) }));
 
   // --- derived -------------------------------------------------------------
 
@@ -126,21 +148,16 @@ export function GameTable({
     return map;
   }, [pending, myRack]);
 
+  // Let the others see where (not what) I'm laying.
+  const draftCells = isMyTurn ? [...pending.values()].map((p) => p.index).sort((a, b) => a - b).join(",") : "";
+  useEffect(() => {
+    onDraftChange?.(view.turn, draftCells ? draftCells.split(",").map(Number) : []);
+  }, [draftCells, view.turn, onDraftChange]);
+
   const recent = useMemo(() => {
     const last = view.moves.findLast((m) => m.type === "play");
     return new Set(last && last.type === "play" ? last.placements.map((p) => p.row * layout.size + p.col) : []);
   }, [view.moves, layout.size]);
-
-  const evaluation = useMemo(
-    () => (placements.length > 0 && isMyTurn && me ? evaluatePlacement(view, { id: me.id, rack: myRack }, placements) : null),
-    [placements, isMyTurn, view, me, myRack],
-  );
-
-  const previewKeyString = evaluation?.ok ? evaluation.value.words.map((w) => w.key).join(",") : "";
-  const { ensure } = words;
-  useEffect(() => {
-    if (previewKeyString) ensure(previewKeyString.split(",")).catch(() => {});
-  }, [previewKeyString, ensure]);
 
   // --- sound, banner and "your turn" -----------------------------------------
 
@@ -148,6 +165,23 @@ export function GameTable({
   // Moves made before this page opened don't get a banner.
   const [initialMoves] = useState(view.moves.length);
   const lastMove = view.moves.length > initialMoves ? view.moves.at(-1) : undefined;
+
+  // Briefly light up every word the latest play formed, also the tiles that were already there.
+  const wordFlash = useMemo(() => {
+    if (lastMove?.type !== "play") return EMPTY_SET;
+    return wordCellsOf(view.board, layout.size, lastMove.placements);
+  }, [lastMove, view.board, layout.size]);
+
+  const evaluation = useMemo(
+    () => (placements.length > 0 && playing && me ? evaluatePlacement(view, { id: me.id, rack: myRack }, placements) : null),
+    [placements, playing, view, me, myRack],
+  );
+
+  const previewKeyString = evaluation?.ok ? evaluation.value.words.map((w) => w.key).join(",") : "";
+  const { ensure } = words;
+  useEffect(() => {
+    if (previewKeyString) ensure(previewKeyString.split(",")).catch(() => {});
+  }, [previewKeyString, ensure]);
 
   const seenMoves = useRef(view.moves.length);
   useEffect(() => {
@@ -300,8 +334,8 @@ export function GameTable({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!canAct || blankPrompt || e.target instanceof HTMLInputElement) return;
-      if (e.key === "Enter" && pending.size > 0) {
+      if (!canArrange || blankPrompt || e.target instanceof HTMLInputElement) return;
+      if (e.key === "Enter" && pending.size > 0 && canAct) {
         e.preventDefault();
         play();
       } else if (e.key === "Escape") {
@@ -328,14 +362,18 @@ export function GameTable({
     <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
       <div className="contents" style={{ ["--cell" as string]: "min(calc((100vh - 13rem) / 15.6), 46px)" }}>
         <div className="flex flex-1 items-start justify-center gap-8 p-6">
+          {leftPanel}
           <div className="flex flex-col items-center gap-5">
             <Board
               layout={layout}
               board={view.board}
               pending={view.status === "disputing" ? EMPTY_CELLS : pendingByCell}
               recent={recent}
+              wordFlash={wordFlash}
+              flashKey={view.moves.length}
               ghost={ghost}
-              interactive={canAct && !exchange}
+              hidden={isMyTurn ? undefined : opponentDraft}
+              interactive={canArrange && !exchange}
               onCellClick={onCellClick}
             />
 
@@ -344,7 +382,7 @@ export function GameTable({
                 <Rack
                   tiles={showRack ? rackTiles : []}
                   rackSize={view.settings.rackSize}
-                  interactive={canAct}
+                  interactive={canArrange}
                   selected={exchange ?? undefined}
                   armed={armed}
                   onTileClick={onRackClick}
@@ -361,7 +399,7 @@ export function GameTable({
             )}
           </div>
 
-          <aside className="flex w-80 flex-col gap-4">
+          <FlowColumns>
             <Scoreboard view={view} names={names} showPresence={showPresence} />
 
             {playing && view.turnDeadline && (
@@ -388,7 +426,7 @@ export function GameTable({
             )}
 
             {view.status === "disputing" && view.dispute && (
-              <>
+              <div className="flex flex-col gap-4">
                 <DisputePanel
                   view={view}
                   names={names}
@@ -404,7 +442,7 @@ export function GameTable({
                     onExpire={() => me && run({ type: "resolveDispute" }, { silent: true })}
                   />
                 )}
-              </>
+              </div>
             )}
 
             {canAct || (isMyTurn && busy) ? (
@@ -460,34 +498,50 @@ export function GameTable({
                 )}
               </div>
             ) : (
-              me &&
-              playing &&
-              !isMyTurn &&
-              !handoff && (
-                <div className="flex justify-end">
-                  <button
-                    onClick={() => confirm("Weet je zeker dat je wilt opgeven?") && run({ type: "resign", playerId: viewerId! })}
-                    className="text-xs text-cream/40 hover:text-coral"
-                  >
-                    Opgeven
-                  </button>
-                </div>
+              canArrange &&
+              !isMyTurn && (
+                <>
+                  <div className="flex flex-col gap-3 rounded-3xl bg-ink-800/50 p-4 ring-1 ring-white/5">
+                    <Preview evaluation={evaluation} score={previewScore} known={words.known} language={view.settings.language} />
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button tone="primary" disabled className="col-span-2">
+                        Wacht op je beurt{previewScore !== null ? ` (+${previewScore})` : ""}
+                      </Button>
+                      <Button onClick={pending.size ? recall : shuffle} className="col-span-2">
+                        {pending.size ? "Terugleggen" : "Schudden"}
+                      </Button>
+                    </div>
+                    <p className="text-xs text-cream/40">
+                      Leg alvast stenen klaar en kijk of je woord bestaat. Leggen kan zodra je aan de beurt bent.
+                    </p>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      onClick={() => confirm("Weet je zeker dat je wilt opgeven?") && run({ type: "resign", playerId: viewerId! })}
+                      className="text-xs text-cream/40 hover:text-coral"
+                    >
+                      Opgeven
+                    </button>
+                  </div>
+                </>
               )
             )}
 
             <MoveLog moves={view.moves} names={names} />
-            <button
-              onClick={() => setMuted(!muted)}
-              className="self-end text-xs text-cream/40 hover:text-cream"
-              title={muted ? "Geluid aanzetten" : "Geluid uitzetten"}
-            >
-              {muted ? "🔇 Geluid uit" : "🔊 Geluid aan"}
-            </button>
+            <div className="flex justify-end">
+              <button
+                onClick={() => setMuted(!muted)}
+                className="text-xs text-cream/40 hover:text-cream"
+                title={muted ? "Geluid aanzetten" : "Geluid uitzetten"}
+              >
+                {muted ? "🔇 Geluid uit" : "🔊 Geluid aan"}
+              </button>
+            </div>
             {brabbelboek && brabbelboek.size > 0 && (
               <p className="text-xs text-cream/50">Brabbelboek: {[...brabbelboek].map((k) => k.replaceAll("Ĳ", "IJ")).join(", ")}</p>
             )}
             {sidebarExtra}
-          </aside>
+          </FlowColumns>
         </div>
 
         <DragOverlay dropAnimation={null}>
@@ -522,6 +576,31 @@ export function GameTable({
 
 const EMPTY = new Map<string, { index: number; blankLetter?: string }>();
 const EMPTY_CELLS = new Map<number, PendingTile>();
+const EMPTY_SET = new Set<number>();
+
+/** Cell indexes of every word (2+ tiles) running through the newly placed tiles. */
+function wordCellsOf(board: GameView["board"], size: number, placements: Placement[]): Set<number> {
+  const cells = new Set<number>();
+  const filled = (r: number, c: number) => r >= 0 && c >= 0 && r < size && c < size && board[r * size + c] !== null;
+  for (const p of placements) {
+    for (const [dr, dc] of [[0, 1], [1, 0]] as const) {
+      let r = p.row;
+      let c = p.col;
+      while (filled(r - dr, c - dc)) {
+        r -= dr;
+        c -= dc;
+      }
+      const line: number[] = [];
+      while (filled(r, c)) {
+        line.push(r * size + c);
+        r += dr;
+        c += dc;
+      }
+      if (line.length > 1) for (const i of line) cells.add(i);
+    }
+  }
+  return cells;
+}
 
 // ---------------------------------------------------------------------------
 

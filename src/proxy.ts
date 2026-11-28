@@ -1,5 +1,6 @@
 ﻿import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { DEV_USER_COOKIE, IS_DEV, TEST_USER } from "@/lib/dev";
 
 /**
  * Refreshes the Supabase session cookie on every navigation and sends
@@ -28,7 +29,7 @@ export async function proxy(request: NextRequest) {
   );
 
   const { data } = await supabase.auth.getClaims();
-  const loggedIn = Boolean(data?.claims?.sub);
+  const loggedIn = Boolean(data?.claims?.sub) || (IS_DEV && request.cookies.get(DEV_USER_COOKIE)?.value === TEST_USER.id);
   const { pathname, search } = request.nextUrl;
 
   if (!loggedIn && !PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {

@@ -1,8 +1,8 @@
 "use server";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { safeNext, syncProfile } from "@/lib/auth";
-import { TEST_LOGIN_ENABLED } from "@/lib/testLogin"; // TEST-LOGIN
+import { safeNext } from "@/lib/auth";
+import { DEV_USER_COOKIE, IS_DEV, TEST_USER } from "@/lib/dev";
 import { createSupabaseServer } from "@/lib/supabase/server";
 
 export async function signInWithDiscord(formData: FormData) {
@@ -24,20 +24,16 @@ export async function signInWithDiscord(formData: FormData) {
   redirect(data.url);
 }
 
-// TEST-LOGIN: remove before release.
+/** Dev only: log in as the permanent test account (e.g. in an incognito window). */
 export async function signInAsTester(formData: FormData) {
-  if (!TEST_LOGIN_ENABLED) redirect("/login");
-  const name = (formData.get("name")?.toString().trim() || "Tester").slice(0, 20);
+  if (!IS_DEV) redirect("/login");
   const next = safeNext(formData.get("next")?.toString());
-
-  const supabase = await createSupabaseServer();
-  const { data, error } = await supabase.auth.signInAnonymously({ options: { data: { full_name: `test_${name}` } } });
-  if (error || !data.user) redirect(`/login?error=test&next=${encodeURIComponent(next)}`);
-  await syncProfile(data.user);
+  (await cookies()).set(DEV_USER_COOKIE, TEST_USER.id, { httpOnly: true, sameSite: "lax", path: "/" });
   redirect(next);
 }
 
 export async function signOut() {
+  if (IS_DEV) (await cookies()).delete(DEV_USER_COOKIE);
   const supabase = await createSupabaseServer();
   await supabase.auth.signOut();
   redirect("/login");

@@ -1,8 +1,10 @@
 import "server-only";
 import type { User } from "@supabase/supabase-js";
 import { eq } from "drizzle-orm";
+import { cookies } from "next/headers";
 import { cache } from "react";
 import { getDb, schema } from "@/db";
+import { DEV_USER_COOKIE, IS_DEV, TEST_USER, USE_LOCAL_DB } from "@/lib/dev";
 import { createSupabaseServer } from "@/lib/supabase/server";
 
 /**
@@ -10,10 +12,26 @@ import { createSupabaseServer } from "@/lib/supabase/server";
  * project's signing key), never trusts the cookie alone. Cached per request.
  */
 export const getCurrentUserId = cache(async (): Promise<string | null> => {
+  // Dev only: the test account, logged in with a cookie instead of Discord.
+  if (IS_DEV && (await cookies()).get(DEV_USER_COOKIE)?.value === TEST_USER.id) return TEST_USER.id;
+
   const supabase = await createSupabaseServer();
   const { data } = await supabase.auth.getClaims();
-  return data?.claims?.sub ?? null;
+  const id = data?.claims?.sub ?? null;
+  if (id && USE_LOCAL_DB) await ensureLocalProfile(id, supabase);
+  return id;
 });
+
+/**
+ * The local dev database is wiped on every restart, but the Discord session
+ * cookie survives it. Recreate the profile from Supabase Auth when missing.
+ */
+async function ensureLocalProfile(id: string, supabase: Awaited<ReturnType<typeof createSupabaseServer>>) {
+  const [existing] = await getDb().select({ id: schema.profiles.id }).from(schema.profiles).where(eq(schema.profiles.id, id)).limit(1);
+  if (existing) return;
+  const { data } = await supabase.auth.getUser();
+  if (data.user?.id === id) await syncProfile(data.user);
+}
 
 /** The logged-in player's profile, or null. Cached per request (layout + page share it). */
 export const getCurrentUser = cache(async (): Promise<schema.Profile | null> => {

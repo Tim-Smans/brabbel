@@ -15,21 +15,37 @@ interface Props {
   /** Bumped by the parent when the server pings "chat" on the lobby channel. */
   ping: number;
   className?: string;
+  /** Called with messages from others that arrive after the first load. */
+  onIncoming?: (messages: ChatMessage[]) => void;
+  /** Bump to scroll to the newest message (e.g. when the panel is shown again). */
+  scrollKey?: unknown;
 }
 
-export function ChatPanel({ lobbyId, me, names, order, ping, className = "" }: Props) {
+export function ChatPanel({ lobbyId, me, names, order, ping, className = "", onIncoming, scrollKey }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const lastId = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const loadedOnce = useRef(false);
+  const onIncomingRef = useRef(onIncoming);
+  useEffect(() => {
+    onIncomingRef.current = onIncoming;
+  });
 
   const load = useCallback(async () => {
     const result = await listChatAction(lobbyId, lastId.current);
-    if (!result.ok || result.value.length === 0) return;
+    if (!result.ok) return;
+    const first = !loadedOnce.current;
+    loadedOnce.current = true;
+    if (result.value.length === 0) return;
+    if (!first) {
+      const fresh = result.value.filter((m) => m.id > lastId.current && m.userId !== me);
+      if (fresh.length) onIncomingRef.current?.(fresh);
+    }
     lastId.current = result.value.at(-1)!.id;
     setMessages((m) => [...m, ...result.value.filter((x) => !m.some((y) => y.id === x.id))].slice(-200));
-  }, [lobbyId]);
+  }, [lobbyId, me]);
 
   useEffect(() => {
     void load();
@@ -37,7 +53,7 @@ export function ChatPanel({ lobbyId, me, names, order, ping, className = "" }: P
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length]);
+  }, [messages.length, scrollKey]);
 
   const send = async (value: string) => {
     const trimmed = value.trim();

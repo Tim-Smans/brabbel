@@ -1,6 +1,6 @@
 import { Suspense } from "react";
-import { signInAsTester, signInWithDiscord } from "@/app/auth/actions"; // TEST-LOGIN: signInAsTester
-import { TEST_LOGIN_ENABLED } from "@/lib/testLogin"; // TEST-LOGIN
+import { signInAsTester, signInWithDiscord } from "@/app/auth/actions";
+import { IS_DEV, TEST_USER } from "@/lib/dev";
 import { Logo } from "@/components/Logo";
 
 export default function LoginPage({ searchParams }: PageProps<"/login">) {
@@ -26,32 +26,18 @@ async function LoginForm({ searchParams }: { searchParams: PageProps<"/login">["
     <div className="flex flex-col items-center gap-3">
       <LoginButton next={next} />
       {error && <p className="text-sm text-coral">Inloggen is niet gelukt. Probeer het nog eens.</p>}
-      {/* TEST-LOGIN: remove before release */}
-      {TEST_LOGIN_ENABLED && <TestLogin next={next} failed={params.error === "test"} />}
+      {IS_DEV && <TestLogin next={next} />}
     </div>
   );
 }
 
-// TEST-LOGIN: remove before release.
-function TestLogin({ next, failed }: { next: string; failed: boolean }) {
+/** Only in `next dev`: play against yourself from an incognito window. */
+function TestLogin({ next }: { next: string }) {
   return (
     <form action={signInAsTester} className="mt-6 flex flex-col items-center gap-2 rounded-2xl border border-dashed border-sun/40 p-4">
       <p className="text-xs font-semibold tracking-wide text-sun uppercase">Alleen in development</p>
       <input type="hidden" name="next" value={next} />
-      <div className="flex gap-2">
-        <input
-          name="name"
-          placeholder="Testnaam"
-          maxLength={20}
-          className="rounded-xl bg-ink-900 px-3 py-2 outline-none ring-1 ring-white/10 focus:ring-sun"
-        />
-        <button className="rounded-xl bg-ink-700 px-4 py-2 font-display font-semibold hover:bg-ink-700/70">Speel als tester</button>
-      </div>
-      {failed && (
-        <p className="max-w-xs text-center text-xs text-coral">
-          Testlogin mislukt. Staat &quot;Allow anonymous sign-ins&quot; aan in Supabase (Authentication → Sign In / Providers)?
-        </p>
-      )}
+      <button className="rounded-xl bg-ink-700 px-4 py-2 font-display font-semibold hover:bg-ink-700/70">Log in als {TEST_USER.displayName}</button>
     </form>
   );
 }

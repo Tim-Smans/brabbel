@@ -12,7 +12,7 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
         <LoginForm searchParams={searchParams} />
       </Suspense>
       <p className="max-w-sm text-center text-xs text-cream/40">
-        Nederlandse woorden: OpenTaal (opentaal.org), BSD/CC BY 3.0. Engelse woorden: ENABLE, publiek domein.
+        Nederlandse woorden: OpenTaal (opentaal.org), BSD/CC BY 3.0. Engelse woorden: ENABLE, publiek domein. Duits: german-wordlist (CC0). Frans, Italiaans, Zweeds: an-array-of-french-words, paroleitaliane, wordlist_swedish (MIT). Japans: JMdict © EDRDG, CC BY-SA 4.0.
       </p>
     </main>
   );

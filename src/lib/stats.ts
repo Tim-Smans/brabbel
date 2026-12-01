@@ -15,7 +15,7 @@ export function displayRating(mu: number, sigma: number): number {
 
 /**
  * Called inside the game transaction when a game ends: stores each player's
- * summary and updates OpenSkill ratings (resigned players rank last).
+ * summary and updates OpenSkill ratings (ranked by score, also for players who stopped early).
  */
 export async function finalizeGame(tx: Tx, gameId: string, state: GameState) {
   // Bots have no profile and no rating; their places still shape the ranks.
@@ -139,7 +139,7 @@ export async function profileStats(username: string): Promise<ProfileStats | nul
     .orderBy(desc(schema.brabbelWords.createdAt));
 
   const games = mine.length;
-  const won = (g: (typeof mine)[number]) => g.rank === 1 && !g.resigned;
+  const won = (g: (typeof mine)[number]) => g.rank === 1;
   const wins = mine.filter(won).length;
   const scores = mine.map((g) => g.score ?? 0);
   const best = mine.reduce<(typeof mine)[number] | null>((a, g) => ((g.bestMove ?? 0) > (a?.bestMove ?? 0) ? g : a), null);
@@ -249,7 +249,7 @@ export async function leaderboard() {
       player: { id: r.id, displayName: r.displayName, username: r.username, avatarUrl: r.avatarUrl } as PlayerInfo,
       rating: displayRating(r.mu, r.sigma),
       games: r.games,
-      wins: wins.filter((w) => w.userId === r.id && w.rank === 1 && !w.resigned).length,
+      wins: wins.filter((w) => w.userId === r.id && w.rank === 1).length,
     }))
     .sort((a, b) => b.rating - a.rating);
 }

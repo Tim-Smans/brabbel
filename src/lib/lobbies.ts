@@ -2,7 +2,18 @@ import "server-only";
 import { randomInt } from "node:crypto";
 import { and, asc, eq, lt } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { BOT_LEVELS, createGame, DEFAULT_FEATURES, isBotId, resolveSettings, type BotLevel, type FeatureFlags, type Language } from "@/engine";
+import {
+  BOT_LEVELS,
+  createGame,
+  DEFAULT_FEATURES,
+  isBotId,
+  languagesOf,
+  normalizeLanguages,
+  resolveSettings,
+  type BotLevel,
+  type FeatureFlags,
+  type LegacyLanguage,
+} from "@/engine";
 import { newBotId } from "@/lib/bots";
 import type { SettingsInput } from "@/engine/settings";
 import { gameTopic, lobbyTopic, notify } from "@/lib/realtime";
@@ -17,7 +28,7 @@ function newCode(): string {
 }
 
 export const DEFAULT_LOBBY_SETTINGS: SettingsInput = {
-  language: "nl",
+  languages: ["nl"],
   turnSeconds: 120,
   disputeSeconds: 30,
   features: DEFAULT_FEATURES,
@@ -139,17 +150,20 @@ export async function setReady(code: string, userId: string, ready: boolean) {
 export function sanitizeSettings(input: unknown): SettingsInput {
   const raw = (input ?? {}) as Record<string, unknown>;
   const features = (raw.features ?? {}) as Partial<Record<keyof FeatureFlags, unknown>>;
-  const language: Language = raw.language === "en" || raw.language === "mix" ? raw.language : "nl";
+  // Old lobbies store a single `language`; Japanese can only be played on its own.
+  const legacy = ["nl", "en", "mix"].includes(raw.language as string) ? (raw.language as LegacyLanguage) : undefined;
+  let languages = languagesOf({ languages: Array.isArray(raw.languages) ? normalizeLanguages(raw.languages) : [], language: legacy });
+  if (languages.includes("ja") && languages.length > 1) languages = languages.filter((l) => l !== "ja");
   const turnSeconds = TURN_TIMER_OPTIONS.includes(raw.turnSeconds as never) ? (raw.turnSeconds as number) : 120;
   const settings: SettingsInput = {
-    language,
+    languages,
     turnSeconds,
     disputeSeconds: 30,
     features: {
       disputes: features.disputes !== false,
       brabbelboek: features.brabbelboek !== false,
       failedDisputePenalty: features.failedDisputePenalty === "none" ? "none" : "lose-turn",
-      bilingualBonus: language === "mix" && features.bilingualBonus === 10 ? 10 : 0,
+      bilingualBonus: languages.length > 1 && features.bilingualBonus === 10 ? 10 : 0,
     },
   };
   resolveSettings(settings); // final check

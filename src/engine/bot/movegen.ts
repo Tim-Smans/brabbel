@@ -1,4 +1,5 @@
 import { getLayout } from "../layouts";
+import { languagesOf } from "../settings";
 import { alphabetFor } from "../tiles";
 import { letterToKey } from "../words";
 import type { Board, GameSettings, Placement, Tile } from "../types";
@@ -33,7 +34,7 @@ export function generateMoves(
   const layout = getLayout(state.settings.layoutId);
   const n = layout.size;
   const board = state.board;
-  const alphabet = alphabetFor(state.settings.language).map(letterToKey);
+  const alphabet = alphabetFor(languagesOf(state.settings)).map(letterToKey);
   const boardEmpty = board.every((c) => c === null);
   const deadline = options.deadline ?? Infinity;
   const maxMoves = options.maxMoves ?? 50_000;

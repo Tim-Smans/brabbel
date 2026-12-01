@@ -183,6 +183,27 @@ body {
   }
 }
 
+/* Japanese tiles: romaji above the kana, like furigana. */
+.tile .tile-furigana {
+  position: absolute;
+  top: 0.12em;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 0.34em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  opacity: 0.75;
+}
+
+.tile .tile-kana {
+  font-size: 0.78em;
+  line-height: 1;
+  /* Leave room for the romaji above. */
+  transform: translateY(0.16em);
+}
+
 .tile sub {
   position: absolute;
   /* Offsets are in this element's own (smaller) em. */

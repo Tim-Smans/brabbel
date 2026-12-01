@@ -11,12 +11,13 @@ export function Scoreboard({ view, names, showPresence = false }: { view: GameVi
           return (
             <li
               key={p.id}
-              className={`flex items-center justify-between rounded-2xl px-3 py-2 ${active ? "bg-sun/15 ring-1 ring-sun/60" : ""} ${p.resigned ? "opacity-40 line-through" : ""}`}
+              className={`flex items-center justify-between rounded-2xl px-3 py-2 ${active ? "bg-sun/15 ring-1 ring-sun/60" : ""} ${p.resigned ? "opacity-60" : ""}`}
             >
               <span className="flex items-center gap-2">
                 <span className={`h-2 w-2 rounded-full ${active ? "bg-sun" : "bg-cream/20"}`} />
                 <span className="font-display text-lg">{names[p.id] ?? p.id}</span>
                 {showPresence && <OnlineDot userId={p.id} />}
+                {p.resigned && <span className="text-xs text-cream/50">gestopt</span>}
                 {view.winnerIds.includes(p.id) && <span title="Winnaar">👑</span>}
               </span>
               <span className="font-display text-2xl tabular-nums">{p.score}</span>
@@ -34,7 +35,7 @@ export function describeMove(move: MoveRecord, names: Record<string, string>): s
   switch (move.type) {
     case "play": {
       const words = move.words.map((w) => w.display).join(", ");
-      const extra = [move.bonuses.bingo && "bingo!", move.bonuses.bilingual && "tweetalig", move.disputed && "na stemming"]
+      const extra = [move.bonuses.bingo && "bingo!", move.bonuses.bilingual && "meertalig", move.disputed && "na stemming"]
         .filter(Boolean)
         .join(", ");
       return `${who} legde ${words} (+${move.score})${extra ? ` — ${extra}` : ""}`;

@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { romajiFor } from "@/engine";
 
 export interface TileFaceProps {
   letter: string | null;
@@ -17,6 +18,8 @@ export interface TileFaceProps {
 /** The visual of a tile. Size it with the parent's font-size: the tile is 1.6em square. */
 export function TileFace({ letter, points, isBlank, pending, recent, selected, dimmed, className = "", style }: TileFaceProps) {
   const label = letter ?? "";
+  // Japanese tiles: the romaji sits above the kana, like furigana.
+  const romaji = romajiFor(letter);
   return (
     <span
       className={[
@@ -34,6 +37,11 @@ export function TileFace({ letter, points, isBlank, pending, recent, selected, d
         <span className="text-ink-900/20" aria-label="Joker">
           ?
         </span>
+      ) : romaji ? (
+        <>
+          <span className={`tile-furigana ${isBlank ? "text-coral" : ""}`}>{romaji}</span>
+          <span className={`tile-kana ${isBlank ? "text-coral" : ""}`}>{label}</span>
+        </>
       ) : (
         <span
           className={isBlank ? "text-coral" : ""}

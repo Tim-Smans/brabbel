@@ -1,11 +1,13 @@
 import { getLayout } from "./layouts";
 import { evaluatePlacement, type EvaluatedPlay } from "./placement";
-import { shuffleInPlace } from "./rng";
-import { resolveSettings, type SettingsInput } from "./settings";
+import { isBotId } from "./players";
+import { nextRandom, shuffleInPlace } from "./rng";
+import { languagesOf, resolveSettings, type SettingsInput } from "./settings";
 import { createBag, rackValue } from "./tiles";
 import type {
   ActionResult,
   CheckedWord,
+  DictLanguage,
   EndReason,
   EngineContext,
   FormedWord,
@@ -38,7 +40,7 @@ export function createGame({ playerIds, settings: input, seed, now }: CreateGame
 
   const settings = resolveSettings(input);
   const layout = getLayout(settings.layoutId);
-  const bag = createBag(settings.language);
+  const bag = createBag(settings.languages);
   const rngState = shuffleInPlace(bag, seed | 0);
 
   const players: PlayerState[] = playerIds.map((id) => ({
@@ -65,6 +67,7 @@ export function createGame({ playerIds, settings: input, seed, now }: CreateGame
     rngState,
     endReason: null,
     winnerIds: [],
+    startedAt: now,
   };
 }
 
@@ -75,23 +78,27 @@ export function checkWords(
   ctx: Pick<EngineContext, "lexicon" | "brabbelboek">,
   accepted?: ReadonlySet<string>,
 ): CheckedWord[] {
-  const { language, features } = settings;
+  const { features } = settings;
+  const languages = languagesOf(settings);
   return words.map((word) => {
-    const sources: WordSource[] = [];
-    if (language !== "en" && ctx.lexicon.has("nl", word.key)) sources.push("nl");
-    if (language !== "nl" && ctx.lexicon.has("en", word.key)) sources.push("en");
+    const sources: WordSource[] = languages.filter((l) => ctx.lexicon.has(l, word.key));
     if (features.brabbelboek && ctx.brabbelboek?.has(word.key)) sources.push("brabbel");
     if (sources.length === 0 && accepted?.has(word.key)) sources.push("dispute");
     return { word, sources, valid: sources.length > 0 };
   });
 }
 
-/** Bonus for forming an NL-only and an EN-only word in a single move (mix mode). */
+/**
+ * Bonus for a move whose words need at least two languages: no single
+ * language knows all of its dictionary words (e.g. an NL-only and an EN-only word).
+ */
 export function bilingualBonus(checked: CheckedWord[], settings: GameSettings): number {
-  if (settings.language !== "mix" || settings.features.bilingualBonus <= 0) return 0;
-  const nlOnly = checked.some((c) => c.sources.includes("nl") && !c.sources.includes("en"));
-  const enOnly = checked.some((c) => c.sources.includes("en") && !c.sources.includes("nl"));
-  return nlOnly && enOnly ? settings.features.bilingualBonus : 0;
+  const languages = languagesOf(settings);
+  if (languages.length < 2 || settings.features.bilingualBonus <= 0) return 0;
+  const fromDictionary = checked.filter((c) => c.sources.some((s) => languages.includes(s as DictLanguage)));
+  if (fromDictionary.length < 2) return 0;
+  const oneLanguageSuffices = languages.some((l) => fromDictionary.every((c) => c.sources.includes(l)));
+  return oneLanguageSuffices ? 0 : settings.features.bilingualBonus;
 }
 
 export interface MovePreview {
@@ -111,7 +118,7 @@ export function previewPlay(
   if (!player) return fail("unknown-player", "Onbekende speler.");
   const evaluated = evaluatePlacement(state, player, placements);
   if (!evaluated.ok) return evaluated;
-  const words = checkWords(evaluated.value.words, state.settings, ctx);
+  const words = checkWords(evaluated.value.words, state.settings, ctx, candidateKeys(state));
   const bonuses = computeBonuses(evaluated.value, words, state.settings);
   return {
     ok: true,
@@ -119,8 +126,20 @@ export function previewPlay(
   };
 }
 
+/** Words approved by vote earlier in this game: they count for the rest of it. */
+export function candidateKeys(state: Pick<GameState, "brabbelCandidates">): Set<string> {
+  return new Set((state.brabbelCandidates ?? []).map((c) => c.key));
+}
+
+/** Has this player already had a word approved this game? (one per player per game) */
+export function hasUsedDispute(state: Pick<GameState, "brabbelCandidates">, playerId: string): boolean {
+  return (state.brabbelCandidates ?? []).some((c) => c.playerId === playerId);
+}
+
 export function applyAction(state: GameState, action: GameAction, ctx: EngineContext): ActionResult {
-  if (state.status === "ended") return fail("game-ended", "Dit spel is al afgelopen.");
+  if (state.status === "ended" && action.type !== "brabbelVote" && action.type !== "resolveBrabbelVote") {
+    return fail("game-ended", "Dit spel is al afgelopen.");
+  }
   const s = structuredClone(state);
   const events: GameEvent[] = [];
 
@@ -131,7 +150,7 @@ export function applyAction(state: GameState, action: GameAction, ctx: EngineCon
       const player = s.players[s.currentPlayerIndex];
       const evaluated = evaluatePlacement(s, player, action.placements);
       if (!evaluated.ok) return evaluated;
-      const checked = checkWords(evaluated.value.words, s.settings, ctx);
+      const checked = checkWords(evaluated.value.words, s.settings, ctx, candidateKeys(s));
       const invalid = checked.filter((c) => !c.valid).map((c) => ({ key: c.word.key, display: c.word.display }));
       if (invalid.length > 0) {
         s.lastRejection = { playerId: player.id, placements: action.placements, invalidWords: invalid };
@@ -191,9 +210,11 @@ export function applyAction(state: GameState, action: GameAction, ctx: EngineCon
       player.resigned = true;
       record(s, { type: "resign", playerId: player.id, turn: s.turn }, events);
 
-      if (activePlayers(s).length <= 1) {
+      // Stopping freezes your score, it still counts. The others play on,
+      // unless nobody is left or the last one already leads.
+      if (nothingLeftToPlayFor(s)) {
         s.dispute = null;
-        endGame(s, "resign", events);
+        endGame(s, "resign", events, ctx.now);
         break;
       }
       if (s.status === "disputing" && s.dispute) {
@@ -218,6 +239,9 @@ export function applyAction(state: GameState, action: GameAction, ctx: EngineCon
       const rejection = s.lastRejection;
       if (!rejection || rejection.playerId !== action.playerId) {
         return fail("nothing-to-dispute", "Er is geen afgewezen woord om te betwisten.");
+      }
+      if (hasUsedDispute(s, action.playerId)) {
+        return fail("dispute-used", "Je hebt dit spel al een woord laten goedkeuren. Eén per spel!");
       }
       const player = s.players[s.currentPlayerIndex];
       const evaluated = evaluatePlacement(s, player, rejection.placements);
@@ -260,6 +284,25 @@ export function applyAction(state: GameState, action: GameAction, ctx: EngineCon
       break;
     }
 
+    case "brabbelVote": {
+      const vote = s.brabbelVote;
+      if (!vote || vote.winner !== null) return fail("no-brabbel-vote", "Er loopt geen Brabbelboek-stemming.");
+      if (!vote.voters.includes(action.playerId)) return fail("not-a-voter", "Jij mag hier niet over stemmen.");
+      if (action.playerId in vote.votes) return fail("already-voted", "Je hebt al gestemd.");
+      if (!vote.options.includes(action.key)) return fail("unknown-option", "Op dat woord kun je niet stemmen.");
+      vote.votes[action.playerId] = action.key;
+      if (vote.voters.every((id) => id in vote.votes)) resolveBrabbelVote(s, ctx.now, events);
+      break;
+    }
+
+    case "resolveBrabbelVote": {
+      const vote = s.brabbelVote;
+      if (!vote || vote.winner !== null) return fail("no-brabbel-vote", "Er loopt geen Brabbelboek-stemming.");
+      if (vote.deadline === null || ctx.now < vote.deadline) return fail("not-expired", "De stemming loopt nog.");
+      resolveBrabbelVote(s, ctx.now, events);
+      break;
+    }
+
     default:
       return fail("unknown-action", "Onbekende actie.");
   }
@@ -267,18 +310,15 @@ export function applyAction(state: GameState, action: GameAction, ctx: EngineCon
   return { ok: true, state: s, events };
 }
 
-/** Final ranking. Resigned players come last; equal scores share a rank. */
+/** Final ranking by score, also for players who stopped early; equal scores share a rank. */
 export function standings(state: {
   players: { id: string; score: number; resigned: boolean }[];
 }): { playerId: string; score: number; rank: number; resigned: boolean }[] {
-  const sorted = [...state.players].sort((a, b) => {
-    if (a.resigned !== b.resigned) return a.resigned ? 1 : -1;
-    return b.score - a.score;
-  });
+  const sorted = [...state.players].sort((a, b) => b.score - a.score);
   let rank = 0;
   return sorted.map((p, i) => {
     const prev = sorted[i - 1];
-    if (!prev || prev.score !== p.score || prev.resigned !== p.resigned) rank = i + 1;
+    if (!prev || prev.score !== p.score) rank = i + 1;
     return { playerId: p.id, score: p.score, rank, resigned: p.resigned };
   });
 }
@@ -302,6 +342,14 @@ function requireTurn(s: GameState, playerId: string): GameError | null {
 
 function activePlayers(s: GameState): PlayerState[] {
   return s.players.filter((p) => !p.resigned);
+}
+
+/** Everybody stopped, or one player is left and already ahead of everyone. */
+function nothingLeftToPlayFor(s: GameState): boolean {
+  const active = activePlayers(s);
+  if (active.length === 0) return true;
+  if (active.length > 1) return false;
+  return s.players.every((p) => p === active[0] || p.score < active[0].score);
 }
 
 function voters(s: GameState): string[] {
@@ -370,7 +418,7 @@ function commitPlay(
   draw(s, player, s.settings.rackSize - player.rack.length);
 
   if (player.rack.length === 0 && s.bag.length === 0) {
-    endGame(s, "out", events, player.id);
+    endGame(s, "out", events, now, player.id);
   } else {
     advanceTurn(s, now);
   }
@@ -381,7 +429,7 @@ function endScorelessTurn(s: GameState, now: number, events: GameEvent[]) {
   s.scorelessTurns++;
   // Every active player passed twice in a row: nobody can or wants to move.
   if (s.scorelessTurns >= activePlayers(s).length * 2) {
-    endGame(s, "scoreless", events);
+    endGame(s, "scoreless", events, now);
   } else {
     advanceTurn(s, now);
   }
@@ -413,6 +461,12 @@ function resolveDispute(s: GameState, ctx: EngineContext, events: GameEvent[]) {
   const player = s.players.find((p) => p.id === dispute.playerId)!;
 
   if (approved) {
+    // This player's one approved word(s) for this game: Brabbelboek candidates.
+    const known = candidateKeys(s);
+    s.brabbelCandidates = [
+      ...(s.brabbelCandidates ?? []),
+      ...dispute.words.filter((w) => !known.has(w.key)).map((w) => ({ key: w.key, display: w.display, playerId: player.id })),
+    ];
     const evaluated = evaluatePlacement(s, player, dispute.placements);
     if (evaluated.ok) {
       const accepted = new Set(dispute.words.map((w) => w.key));
@@ -432,26 +486,88 @@ function resolveDispute(s: GameState, ctx: EngineContext, events: GameEvent[]) {
   }
 }
 
-function endGame(s: GameState, reason: EndReason, events: GameEvent[], outPlayerId?: string) {
-  const active = activePlayers(s);
+function endGame(s: GameState, reason: EndReason, events: GameEvent[], now: number, outPlayerId?: string) {
+  // Players who stopped keep their tiles, so their rack counts against them too.
   if (reason === "out" && outPlayerId) {
     let collected = 0;
-    for (const p of active) {
+    for (const p of s.players) {
       if (p.id === outPlayerId) continue;
       const value = rackValue(p.rack);
       p.score -= value;
       collected += value;
     }
-    active.find((p) => p.id === outPlayerId)!.score += collected;
+    s.players.find((p) => p.id === outPlayerId)!.score += collected;
   } else if (reason === "scoreless") {
-    for (const p of active) p.score -= rackValue(p.rack);
+    for (const p of s.players) p.score -= rackValue(p.rack);
   }
 
-  const best = Math.max(...active.map((p) => p.score));
-  s.winnerIds = active.filter((p) => p.score === best).map((p) => p.id);
+  // Everybody's score counts, also of players who stopped early.
+  const best = Math.max(...s.players.map((p) => p.score));
+  s.winnerIds = s.players.filter((p) => p.score === best).map((p) => p.id);
   s.status = "ended";
   s.endReason = reason;
+  s.endedAt = now;
   s.turnDeadline = null;
   s.lastRejection = null;
   events.push({ type: "game-ended", reason, winnerIds: s.winnerIds });
+  startBrabbelVote(s, now, events);
+}
+
+/** Seconds for the Brabbelboek vote when the lobby plays with a turn timer. */
+const BRABBEL_VOTE_SECONDS = 60;
+
+/**
+ * After the game the players pick one of the approved words for the
+ * Brabbelboek. A single candidate goes in straight away.
+ */
+function startBrabbelVote(s: GameState, now: number, events: GameEvent[]) {
+  const candidates = s.brabbelCandidates ?? [];
+  if (!s.settings.features.brabbelboek || candidates.length === 0) return;
+  if (candidates.length === 1) return chooseBrabbelWord(s, candidates[0].key, false, events);
+
+  const humans = s.players.filter((p) => !isBotId(p.id));
+  const stillHere = humans.filter((p) => !p.resigned);
+  const voters = (stillHere.length > 0 ? stillHere : humans).map((p) => p.id);
+  s.brabbelVote = {
+    options: candidates.map((c) => c.key),
+    round: 1,
+    voters,
+    votes: {},
+    deadline: brabbelDeadline(s, now),
+    winner: null,
+    byLot: false,
+  };
+  events.push({ type: "brabbel-vote-started", options: s.brabbelVote.options, round: 1 });
+  if (voters.length === 0) resolveBrabbelVote(s, now, events); // only bots: the lot decides
+}
+
+function brabbelDeadline(s: GameState, now: number): number | null {
+  return s.settings.turnSeconds > 0 ? now + BRABBEL_VOTE_SECONDS * 1000 : null;
+}
+
+/** Most votes wins. A tie gets one tiebreak round between the tied words; a tie after that is settled by lot. */
+function resolveBrabbelVote(s: GameState, now: number, events: GameEvent[]) {
+  const vote = s.brabbelVote!;
+  const counts = new Map(vote.options.map((k) => [k, 0]));
+  for (const key of Object.values(vote.votes)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  const most = Math.max(...counts.values());
+  const leaders = vote.options.filter((k) => counts.get(k) === most);
+
+  if (leaders.length === 1) return chooseBrabbelWord(s, leaders[0], false, events);
+  if (vote.round === 1 && vote.voters.length > 0) {
+    s.brabbelVote = { ...vote, options: leaders, round: 2, votes: {}, deadline: brabbelDeadline(s, now) };
+    events.push({ type: "brabbel-vote-started", options: leaders, round: 2 });
+    return;
+  }
+  const [r, next] = nextRandom(s.rngState);
+  s.rngState = next;
+  chooseBrabbelWord(s, leaders[Math.floor(r * leaders.length)], true, events);
+}
+
+function chooseBrabbelWord(s: GameState, key: string, byLot: boolean, events: GameEvent[]) {
+  const word = (s.brabbelCandidates ?? []).find((c) => c.key === key)!;
+  s.brabbelVote = s.brabbelVote
+    ? { ...s.brabbelVote, winner: key, byLot, deadline: null }
+    : { options: [key], round: 1, voters: [], votes: {}, deadline: null, winner: key, byLot };
+  events.push({ type: "brabbel-chosen", word, byLot });
 }

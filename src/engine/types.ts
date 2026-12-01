@@ -5,13 +5,13 @@
  * authoritative and runs these functions; the client may run them for previews.
  */
 
-/** Language mode of a lobby. `mix` accepts words from both dictionaries. */
-export type Language = "nl" | "en" | "mix";
+/** A concrete dictionary. A game uses one or more of them (Japanese only on its own). */
+export type DictLanguage = "nl" | "en" | "de" | "fr" | "it" | "sv" | "ja";
 
-/** A concrete dictionary. */
-export type DictLanguage = "nl" | "en";
+/** Old single-choice language setting, still found in games stored before multi-language support. */
+export type LegacyLanguage = "nl" | "en" | "mix";
 
-/** "A".."Z", or "IJ" for the Dutch IJ tile. */
+/** "A".."Z", "IJ" for the Dutch IJ tile, "Å"/"Ä"/"Ö" for Swedish, or one hiragana character. */
 export type Letter = string;
 
 export type Premium = "DL" | "TL" | "DW" | "TW";
@@ -50,9 +50,12 @@ export interface Placement extends Coord {
 
 /** Lobby-level feature flags. Add new house rules here. */
 export interface FeatureFlags {
-  /** Mix mode only: bonus points when one move forms both an NL-only and an EN-only word. 0 = off. */
+  /** Multi-language games: bonus points when one move needs words from two different languages. 0 = off. */
   bilingualBonus: number;
-  /** Accept words from the group's Brabbelboek (words approved earlier by vote). */
+  /**
+   * Accept words from the group's Brabbelboek, and at the end of the game let
+   * the players choose one of this game's approved words to add to it.
+   */
   brabbelboek: boolean;
   /** Allow a player to dispute a rejected word and let the others vote. */
   disputes: boolean;
@@ -61,7 +64,10 @@ export interface FeatureFlags {
 }
 
 export interface GameSettings {
-  language: Language;
+  /** Dictionaries a word may come from. Read through `languagesOf()`, which also handles old games. */
+  languages: DictLanguage[];
+  /** @deprecated Only present in games and lobbies stored before `languages` existed. */
+  language?: LegacyLanguage;
   layoutId: string;
   rackSize: number;
   bingoBonus: number;
@@ -80,7 +86,7 @@ export interface PlayerState {
 }
 
 /** Where an accepted word came from. */
-export type WordSource = "nl" | "en" | "brabbel" | "dispute";
+export type WordSource = DictLanguage | "brabbel" | "dispute";
 
 export interface WordCell extends Coord {
   letter: Letter;
@@ -157,6 +163,28 @@ export interface Dispute {
 
 export type GameStatus = "playing" | "disputing" | "ended";
 
+/** A word the group approved during this game: a candidate for the Brabbelboek. */
+export interface BrabbelCandidate extends WordRef {
+  /** Who disputed it. Every player gets one approved dispute per game. */
+  playerId: string;
+}
+
+/** After the game: the players choose one candidate for the Brabbelboek. */
+export interface BrabbelVote {
+  /** Keys still in the race: every candidate, or only the tied ones in a tiebreak. */
+  options: string[];
+  /** 1 = the vote, 2 = tiebreak between the tied words. A tie after that is settled by lot. */
+  round: number;
+  /** Humans who vote (bots don't). */
+  voters: string[];
+  /** voterId -> chosen key */
+  votes: Record<string, string>;
+  deadline: number | null;
+  /** The chosen key, once decided. */
+  winner: string | null;
+  byLot: boolean;
+}
+
 export type EndReason = "out" | "scoreless" | "resign";
 
 export interface GameState {
@@ -176,6 +204,14 @@ export interface GameState {
   rngState: number;
   endReason: EndReason | null;
   winnerIds: string[];
+  /** When the game started (ms). Missing in games created before this was tracked. */
+  startedAt?: number;
+  /** When the game ended (ms). */
+  endedAt?: number;
+  /** Words approved by vote in this game (missing in older games). */
+  brabbelCandidates?: BrabbelCandidate[];
+  /** The Brabbelboek vote after the game, when there were two or more candidates. */
+  brabbelVote?: BrabbelVote | null;
 }
 
 export interface GameError {
@@ -208,7 +244,11 @@ export type GameAction =
   /** Anyone may send this once the turn deadline has passed. */
   | { type: "timeout" }
   /** Anyone may send this once the dispute deadline has passed. */
-  | { type: "resolveDispute" };
+  | { type: "resolveDispute" }
+  /** After the game: vote for the word that goes into the Brabbelboek. */
+  | { type: "brabbelVote"; playerId: string; key: string }
+  /** Anyone may send this once the Brabbelboek vote deadline has passed. */
+  | { type: "resolveBrabbelVote" };
 
 export type GameEvent =
   | { type: "move-played"; move: MoveRecord }
@@ -220,7 +260,10 @@ export type GameEvent =
       words: WordRef[];
       votes: Record<string, boolean>;
     }
-  | { type: "game-ended"; reason: EndReason; winnerIds: string[] };
+  | { type: "game-ended"; reason: EndReason; winnerIds: string[] }
+  | { type: "brabbel-vote-started"; options: string[]; round: number }
+  /** This word goes into the Brabbelboek for good. */
+  | { type: "brabbel-chosen"; word: BrabbelCandidate; byLot: boolean };
 
 export type ActionResult =
   | { ok: true; state: GameState; events: GameEvent[] }

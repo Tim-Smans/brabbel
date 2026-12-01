@@ -1,7 +1,7 @@
 "use client";
 import { unstable_rethrow, useRouter } from "next/navigation";
 import { useCallback, useState, useTransition } from "react";
-import { BOT_LEVELS, botLevel, DEFAULT_FEATURES, type FeatureFlags, type Language } from "@/engine";
+import { BOT_LEVELS, botLevel, DEFAULT_FEATURES, languagesOf, type FeatureFlags } from "@/engine";
 import { BOT_INFO, botName } from "@/lib/bots";
 import { Avatar } from "@/components/Avatar";
 import { GameOptions } from "@/components/game/GameOptions";
@@ -67,7 +67,7 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
       }
     });
 
-  const language = (lobby.settings.language ?? "nl") as Language;
+  const languages = languagesOf({ languages: lobby.settings.languages ?? [], language: lobby.settings.language });
   const features = { ...DEFAULT_FEATURES, ...lobby.settings.features } as FeatureFlags;
   const turnSeconds = lobby.settings.turnSeconds ?? 120;
 
@@ -197,8 +197,8 @@ export function LobbyRoom({ initial, me }: { initial: LobbyView; me: string }) {
         </div>
         <fieldset disabled={!isHost} className="flex flex-col gap-5 disabled:opacity-70">
           <GameOptions
-            value={{ language, features }}
-            onChange={(v) => changeSettings({ ...lobby.settings, language: v.language, features: v.features })}
+            value={{ languages, features }}
+            onChange={(v) => changeSettings({ ...lobby.settings, languages: v.languages, language: undefined, features: v.features })}
           />
           <div>
             <p className="mb-2 font-display text-lg">Tijd per beurt</p>

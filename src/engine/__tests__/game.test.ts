@@ -1,5 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { applyAction, createGame, LAYOUTS, normalizeWord, standings, viewForPlayer } from "..";
+import {
+  alphabetFor,
+  applyAction,
+  bilingualBonus,
+  createGame,
+  LATIN_LANGUAGES,
+  LAYOUTS,
+  languagesOf,
+  normalizeWord,
+  resolveSettings,
+  romajiFor,
+  standings,
+  tileSetFor,
+  viewForPlayer,
+  type GameEvent,
+  type GameState,
+  type WordSource,
+} from "..";
+import type { SettingsInput } from "../settings";
 import { act, ctx, newGame, NOW, setRack, word } from "./helpers";
 
 describe("game setup", () => {
@@ -92,15 +110,49 @@ describe("pass, exchange, end of game", () => {
     expect(events.at(-1)).toMatchObject({ type: "game-ended", winnerIds: ["p1"] });
   });
 
-  it("ends when all but one player resigned", () => {
-    const s = newGame(["p1", "p2", "p3"]);
-    const r1 = act(s, { type: "resign", playerId: "p1" });
-    expect(r1.state.status).toBe("playing");
-    expect(r1.state.players[r1.state.currentPlayerIndex].id).toBe("p2");
-    const r2 = act(r1.state, { type: "resign", playerId: "p3" });
-    expect(r2.state.status).toBe("ended");
-    expect(r2.state.winnerIds).toEqual(["p2"]);
-    expect(standings(r2.state).map((x) => x.playerId)[0]).toBe("p2");
+  it("lets players stop early: their score still counts and can win", () => {
+    let s = newGame(["p1", "p2"]);
+    setRack(s, "p1", ["K", "A", "T", "E", "E", "E", "E"]);
+    s = act(s, { type: "play", playerId: "p1", placements: word(s, "p1", ["K", "A", "T"], { row: 7, col: 7 }, "H") }).state;
+    // p1 leads and stops; p2 is behind and may play on to catch up.
+    s = act(s, { type: "resign", playerId: "p1" }).state;
+    expect(s.status).toBe("playing");
+    expect(s.players[s.currentPlayerIndex].id).toBe("p2");
+    // p2 can't catch up and passes twice: the game ends, p1 wins despite stopping.
+    setRack(s, "p1", ["E"]);
+    setRack(s, "p2", ["E"]);
+    s = act(s, { type: "pass", playerId: "p2" }).state;
+    const { state, events } = act(s, { type: "pass", playerId: "p2" });
+    expect(state.status).toBe("ended");
+    // Both lose their rack (E = 1), also the player who stopped.
+    expect(state.players.map((p) => p.score)).toEqual([11, -1]);
+    expect(events.at(-1)).toMatchObject({ type: "game-ended", winnerIds: ["p1"] });
+    expect(standings(state)).toMatchObject([
+      { playerId: "p1", rank: 1, resigned: true },
+      { playerId: "p2", rank: 2, resigned: false },
+    ]);
+  });
+
+  it("ends right away when the last player left already leads", () => {
+    let s = newGame(["p1", "p2", "p3"]);
+    setRack(s, "p1", ["K", "A", "T", "E", "E", "E", "E"]);
+    s = act(s, { type: "play", playerId: "p1", placements: word(s, "p1", ["K", "A", "T"], { row: 7, col: 7 }, "H") }).state;
+    s = act(s, { type: "resign", playerId: "p2" }).state;
+    expect(s.status).toBe("playing");
+    const { state, events } = act(s, { type: "resign", playerId: "p3" });
+    expect(state.status).toBe("ended");
+    expect(events.at(-1)).toMatchObject({ type: "game-ended", reason: "resign", winnerIds: ["p1"] });
+  });
+
+  it("plays on when the last player left is tied or behind, and ends when everybody stopped", () => {
+    let s = newGame(["p1", "p2", "p3"]);
+    s = act(s, { type: "resign", playerId: "p1" }).state;
+    s = act(s, { type: "resign", playerId: "p3" }).state;
+    expect(s.status).toBe("playing");
+    expect(s.players[s.currentPlayerIndex].id).toBe("p2");
+    const { state } = act(s, { type: "resign", playerId: "p2" });
+    expect(state.status).toBe("ended");
+    expect(state.winnerIds).toEqual(["p1", "p2", "p3"]);
   });
 
   it("passes the turn when the timer expires", () => {
@@ -195,7 +247,111 @@ describe("disputes and the Brabbelboek", () => {
   });
 });
 
-describe("mix mode", () => {
+describe("Brabbelboek: one word per player, chosen after the game", () => {
+  const cand = (key: string, playerId: string) => ({ key, display: key, playerId });
+
+  /** Everyone passes twice: the game ends without moves. */
+  function endByPassing(s: GameState, context = ctx()): { state: GameState; events: GameEvent[] } {
+    const events: GameEvent[] = [];
+    while (s.status === "playing") {
+      const r = act(s, { type: "pass", playerId: s.players[s.currentPlayerIndex].id }, context);
+      s = r.state;
+      events.push(...r.events);
+    }
+    return { state: s, events };
+  }
+
+  function withCandidates(players: string[], candidates: ReturnType<typeof cand>[], settings: SettingsInput = {}) {
+    const s = newGame(players, settings);
+    s.brabbelCandidates = candidates;
+    return s;
+  }
+
+  it("turns an approved dispute into a candidate, not straight into the book", () => {
+    let s = newGame(["p1", "p2"]);
+    setRack(s, "p1", ["B", "R", "O", "E", "E", "E", "E"]);
+    s = act(s, { type: "play", playerId: "p1", placements: word(s, "p1", ["B", "R", "O"], { row: 7, col: 6 }, "H") }).state;
+    s = act(s, { type: "dispute", playerId: "p1" }).state;
+    const { state, events } = act(s, { type: "vote", playerId: "p2", approve: true });
+    expect(state.brabbelCandidates).toEqual([cand("BRO", "p1")]);
+    expect(events.some((e) => e.type === "brabbel-chosen")).toBe(false);
+  });
+
+  it("allows only one approved dispute per player per game", () => {
+    let s = newGame(["p1", "p2"]);
+    s.brabbelCandidates = [cand("XYZ", "p1")];
+    setRack(s, "p1", ["B", "R", "O", "E", "E", "E", "E"]);
+    s = act(s, { type: "play", playerId: "p1", placements: word(s, "p1", ["B", "R", "O"], { row: 7, col: 6 }, "H") }).state;
+    const r = applyAction(s, { type: "dispute", playerId: "p1" }, ctx());
+    expect(!r.ok && r.error.code).toBe("dispute-used");
+  });
+
+  it("accepts this game's approved words for everyone", () => {
+    let s = withCandidates(["p1", "p2"], [cand("BRO", "p2")]);
+    setRack(s, "p1", ["B", "R", "O", "E", "E", "E", "E"]);
+    s = act(s, { type: "play", playerId: "p1", placements: word(s, "p1", ["B", "R", "O"], { row: 7, col: 6 }, "H") }).state;
+    expect(s.moves[0]).toMatchObject({ type: "play", words: [{ key: "BRO", sources: ["dispute"] }] });
+  });
+
+  it("adds a single candidate without a vote", () => {
+    const { state, events } = endByPassing(withCandidates(["p1", "p2"], [cand("BRO", "p1")]));
+    expect(events.at(-1)).toMatchObject({ type: "brabbel-chosen", word: cand("BRO", "p1"), byLot: false });
+    expect(state.brabbelVote?.winner).toBe("BRO");
+  });
+
+  it("lets the human players vote; most votes wins", () => {
+    let s = endByPassing(withCandidates(["p1", "p2", "bot:easy:3"], [cand("BRO", "p1"), cand("FLOEP", "p2")])).state;
+    expect(s.brabbelVote).toMatchObject({ options: ["BRO", "FLOEP"], round: 1, voters: ["p1", "p2"], winner: null });
+    const bot = applyAction(s, { type: "brabbelVote", playerId: "bot:easy:3", key: "BRO" }, ctx());
+    expect(!bot.ok && bot.error.code).toBe("not-a-voter");
+    s = act(s, { type: "brabbelVote", playerId: "p1", key: "FLOEP" }).state;
+    const again = applyAction(s, { type: "brabbelVote", playerId: "p1", key: "BRO" }, ctx());
+    expect(!again.ok && again.error.code).toBe("already-voted");
+    const { state, events } = act(s, { type: "brabbelVote", playerId: "p2", key: "FLOEP" });
+    expect(events).toEqual([{ type: "brabbel-chosen", word: cand("FLOEP", "p2"), byLot: false }]);
+    expect(state.brabbelVote?.winner).toBe("FLOEP");
+  });
+
+  it("breaks a tie with a second vote between the tied words, then by lot", () => {
+    let s = endByPassing(withCandidates(["p1", "p2", "p3", "p4"], [cand("AA", "p1"), cand("BB", "p2"), cand("CC", "p3")])).state;
+    s = act(s, { type: "brabbelVote", playerId: "p1", key: "AA" }).state;
+    s = act(s, { type: "brabbelVote", playerId: "p2", key: "AA" }).state;
+    s = act(s, { type: "brabbelVote", playerId: "p3", key: "BB" }).state;
+    const tie = act(s, { type: "brabbelVote", playerId: "p4", key: "BB" });
+    expect(tie.events).toEqual([{ type: "brabbel-vote-started", options: ["AA", "BB"], round: 2 }]);
+    s = tie.state;
+    expect(s.brabbelVote).toMatchObject({ round: 2, votes: {}, winner: null });
+    const out = applyAction(s, { type: "brabbelVote", playerId: "p1", key: "CC" }, ctx());
+    expect(!out.ok && out.error.code).toBe("unknown-option");
+
+    s = act(s, { type: "brabbelVote", playerId: "p1", key: "AA" }).state;
+    s = act(s, { type: "brabbelVote", playerId: "p2", key: "BB" }).state;
+    s = act(s, { type: "brabbelVote", playerId: "p3", key: "AA" }).state;
+    const { state, events } = act(s, { type: "brabbelVote", playerId: "p4", key: "BB" });
+    expect(events[0]).toMatchObject({ type: "brabbel-chosen", byLot: true });
+    expect(["AA", "BB"]).toContain(state.brabbelVote?.winner);
+  });
+
+  it("decides with the votes cast once the deadline passes", () => {
+    let s = endByPassing(withCandidates(["p1", "p2"], [cand("AA", "p1"), cand("BB", "p2")], { turnSeconds: 120 })).state;
+    expect(s.brabbelVote?.deadline).toBe(NOW + 60_000);
+    s = act(s, { type: "brabbelVote", playerId: "p2", key: "BB" }).state;
+    const early = applyAction(s, { type: "resolveBrabbelVote" }, ctx());
+    expect(!early.ok && early.error.code).toBe("not-expired");
+    const { events } = act(s, { type: "resolveBrabbelVote" }, ctx({ now: NOW + 60_000 }));
+    expect(events[0]).toMatchObject({ type: "brabbel-chosen", word: { key: "BB" } });
+  });
+
+  it("skips the vote when the Brabbelboek is off, and still refuses moves after the game", () => {
+    const { state, events } = endByPassing(withCandidates(["p1", "p2"], [cand("AA", "p1"), cand("BB", "p2")], { features: { brabbelboek: false } }));
+    expect(state.brabbelVote ?? null).toBeNull();
+    expect(events.some((e) => e.type.startsWith("brabbel"))).toBe(false);
+    const r = applyAction(state, { type: "pass", playerId: "p1" }, ctx());
+    expect(!r.ok && r.error.code).toBe("game-ended");
+  });
+});
+
+describe("mix mode (old games with language: \"mix\")", () => {
   function setup(bonus: number) {
     let s = newGame(["p1", "p2"], { language: "mix", features: { bilingualBonus: bonus } });
     setRack(s, "p1", ["C", "A", "T", "E", "E", "E", "E"]);
@@ -206,14 +362,69 @@ describe("mix mode", () => {
 
   it("accepts words from both languages", () => {
     const s = setup(0);
-    // CAT: (5+1+2)×2
-    expect(s.players[0].score).toBe(16);
+    // NL+EN share a bag with averaged points: C (5+3)/2=4, A 1, T (2+1)/2=2. CAT: (4+1+2)×2
+    expect(s.players[0].score).toBe(14);
     // EN: E1×2 (DL) + N1 = 3, TE: T2 + E1×2 = 4
     expect(s.players[1].score).toBe(7);
   });
 
   it("adds the bilingual bonus when the flag is on", () => {
     expect(setup(10).players[1].score).toBe(17);
+  });
+});
+
+describe("languages", () => {
+  it("maps the old language setting", () => {
+    expect(languagesOf({ languages: [], language: "mix" })).toEqual(["nl", "en"]);
+    expect(languagesOf({ languages: undefined as never, language: "en" })).toEqual(["en"]);
+    expect(resolveSettings({ language: "mix" }).languages).toEqual(["nl", "en"]);
+  });
+
+  it("sorts, deduplicates and validates", () => {
+    expect(resolveSettings({ languages: ["sv", "nl", "sv"] }).languages).toEqual(["nl", "sv"]);
+    expect(() => resolveSettings({ languages: [] as never })).not.toThrow(); // falls back to Dutch
+    expect(() => resolveSettings({ languages: ["ja", "nl"] })).toThrow();
+    expect(() => resolveSettings({ languages: ["xx" as never] })).toThrow();
+  });
+
+  it("merges the bags of several languages, keeping special tiles", () => {
+    const set = tileSetFor(["nl", "sv", "de"]);
+    for (const letter of ["IJ", "Å", "Ä", "Ö", "Q"]) expect(set.letters[letter]?.count, letter).toBeGreaterThanOrEqual(1);
+    expect(alphabetFor(["nl", "sv"])).toContain("Å");
+    const all = createGame({ playerIds: ["a", "b"], settings: { languages: [...LATIN_LANGUAGES] }, seed: 1, now: NOW });
+    expect(all.bag.length + 14).toBeGreaterThan(90);
+  });
+
+  it("checks every chosen dictionary", () => {
+    let s = newGame(["p1", "p2"], { languages: ["de", "fr"], features: { bilingualBonus: 10 } });
+    setRack(s, "p1", ["C", "H", "A", "T", "Z", "E", "E"]);
+    s = act(s, { type: "play", playerId: "p1", placements: word(s, "p1", ["C", "H", "A", "T"], { row: 7, col: 7 }, "H") }).state;
+    expect(s.moves[0]).toMatchObject({ type: "play", words: [{ key: "CHAT", sources: ["fr"] }] });
+    // KATZE needs the German list.
+    setRack(s, "p2", ["K", "A", "Z", "E", "E", "E", "E"]);
+    s = act(s, { type: "play", playerId: "p2", placements: word(s, "p2", ["K", "A"], { row: 5, col: 10 }, "V").concat(word(s, "p2", ["Z", "E"], { row: 8, col: 10 }, "V")) }).state;
+    expect(s.moves[1]).toMatchObject({ type: "play", words: [{ key: "KATZE", sources: ["de"] }] });
+  });
+
+  it("gives the multi-language bonus for words from two languages", () => {
+    const words = (sources: WordSource[][]) => sources.map((s) => ({ word: {} as never, sources: s, valid: true }));
+    const settings = resolveSettings({ languages: ["de", "fr", "it"], features: { bilingualBonus: 10 } });
+    expect(bilingualBonus(words([["de"], ["fr"]]), settings)).toBe(10);
+    expect(bilingualBonus(words([["de", "fr"], ["fr"]]), settings)).toBe(0);
+    expect(bilingualBonus(words([["de"], ["brabbel"]]), settings)).toBe(0);
+    expect(bilingualBonus(words([["de"], ["fr"]]), resolveSettings({ languages: ["de"], features: { bilingualBonus: 10 } }))).toBe(0);
+  });
+
+  it("plays Japanese with hiragana tiles", () => {
+    let s = newGame(["p1", "p2"], { languages: ["ja"] });
+    const all = [...s.bag, ...s.players.flatMap((p) => p.rack)];
+    expect(all.filter((t) => t.letter !== null).every((t) => romajiFor(t.letter) !== null)).toBe(true);
+    // がっこう is written with a normal-size つ.
+    setRack(s, "p1", ["が", "つ", "こ", "う", "ね", "い", "い"]);
+    s = act(s, { type: "play", playerId: "p1", placements: word(s, "p1", ["が", "つ", "こ", "う"], { row: 7, col: 6 }, "H") }).state;
+    expect(s.moves[0]).toMatchObject({ type: "play", words: [{ key: "がつこう", display: "がつこう", sources: ["ja"] }] });
+    // Latin letters are no option for a Japanese blank.
+    expect(alphabetFor(["ja"])).not.toContain("A");
   });
 });
 

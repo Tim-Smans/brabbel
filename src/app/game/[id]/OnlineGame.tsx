@@ -9,7 +9,7 @@ import { createPointerStore, PointerLayer } from "@/components/fun/PointerLayer"
 import { useRealtime } from "@/components/useRealtimePing";
 import type { ChatMessage, GamePlayerInfo, OnlineGameView } from "@/lib/types";
 import { sfx } from "@/components/game/sound";
-import { isBotId } from "@/engine";
+import { isBotId, languagesOf } from "@/engine";
 import { botName } from "@/lib/bots";
 import { botTurnAction, gameAction, getGameAction } from "../actions";
 
@@ -144,7 +144,7 @@ export function OnlineGame({ initial, me }: { initial: OnlineGameView; me: strin
   const [game, setGame] = useState(initial);
   const [clockOffset, setClockOffset] = useState(() => initial.serverNow - Date.now());
   const versionRef = useRef(initial.version);
-  const words = useWordCheck();
+  const words = useWordCheck(languagesOf(initial.view.settings));
 
   /** Only ever move forward: a slow response must not overwrite a newer state. */
   const accept = useCallback((next: OnlineGameView) => {
@@ -258,7 +258,7 @@ export function OnlineGame({ initial, me }: { initial: OnlineGameView; me: strin
       {(!isPlayer || resigned) && game.view.status !== "ended" && (
         // Spectators and players who gave up are not locked in.
         <p className="pt-2 text-center text-sm text-cream/50">
-          {resigned ? "Je hebt opgegeven en kijkt nu mee." : "Je kijkt mee als toeschouwer."}{" "}
+          {resigned ? "Je bent gestopt; je score telt nog mee. Je kijkt nu mee." : "Je kijkt mee als toeschouwer."}{" "}
           <Link href="/" className="text-sun hover:underline">
             Terug naar start
           </Link>

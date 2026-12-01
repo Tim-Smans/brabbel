@@ -35,8 +35,10 @@ Handige scripts: `npm test`, `npm run typecheck`, `npm run lint`, `npm run db:ge
 Woordenlijsten opnieuw bouwen (alleen bij een nieuwe bronversie):
 
 ```bash
-node scripts/build-wordlists.mts <opentaal-wordlist.txt> <enable1.txt>
+node scripts/build-wordlists.mts nl=<opentaal-wordlist.txt> en=<enable1.txt> de=<words> fr=<index.json> it=<280000_parole_italiane.txt> sv=<swe_wordlist> ja=<jmdict-eng-*.json>
 ```
+
+Elke subset van talen kan los opnieuw gebouwd worden; de bronnen staan bovenaan het script.
 
 ## Deployen (Vercel)
 
@@ -47,4 +49,4 @@ node scripts/build-wordlists.mts <opentaal-wordlist.txt> <enable1.txt>
 
 ## Credits
 
-Nederlandse woorden: [OpenTaal](https://opentaal.org) (BSD / CC BY 3.0). Engelse woorden: ENABLE (publiek domein).
+Nederlandse woorden: [OpenTaal](https://opentaal.org) (BSD / CC BY 3.0). Engelse woorden: ENABLE (publiek domein). Duitse, Franse, Italiaanse, Zweedse en Japanse woorden: zie [data/words/LICENSE.md](data/words/LICENSE.md) (Japans: JMdict © EDRDG, CC BY-SA 4.0).

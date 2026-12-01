@@ -3,9 +3,13 @@ import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, type Dra
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   alphabetFor,
+  candidateKeys,
   evaluatePlacement,
+  hasUsedDispute,
   getLayout,
+  languagesOf,
   standings,
+  type DictLanguage,
   type GameAction,
   type GameError,
   type GameEvent,
@@ -19,7 +23,7 @@ import { Rack } from "./Rack";
 import { MoveLog, Scoreboard } from "./Scoreboard";
 import { MoveFlash } from "./MoveFlash";
 import { FlowColumns } from "./FlowColumns";
-import { setMuted, sfx, useMuted } from "./sound";
+import { sfx, startMusic } from "./sound";
 import { TileFace } from "./Tile";
 import type { useWordCheck } from "./useWordCheck";
 
@@ -95,6 +99,8 @@ export function GameTable({
 
   const layout = getLayout(view.settings.layoutId);
   const me = view.players.find((p) => p.id === viewerId) ?? null;
+  // Words the group approved earlier in this game count for everyone.
+  const approvedKeys = useMemo(() => candidateKeys(view), [view]);
   const myRack = useMemo(() => me?.rack ?? [], [me]);
   const current = view.players[view.currentPlayerIndex];
   const playing = view.status === "playing";
@@ -161,7 +167,8 @@ export function GameTable({
 
   // --- sound, banner and "your turn" -----------------------------------------
 
-  const muted = useMuted();
+  // The song plays on repeat while the game is on screen.
+  useEffect(() => startMusic(), []);
   // Moves made before this page opened don't get a banner.
   const [initialMoves] = useState(view.moves.length);
   const lastMove = view.moves.length > initialMoves ? view.moves.at(-1) : undefined;
@@ -239,8 +246,15 @@ export function GameTable({
         text = { tone: "info", text: "Stemming! Mag dit woord toch?" };
       } else if (e.type === "dispute-resolved") {
         text = e.approved
-          ? { tone: "good", text: `${e.words.map((w) => w.display).join(", ")} is goedgekeurd en staat nu in het Brabbelboek!` }
+          ? {
+              tone: "good",
+              text: `${e.words.map((w) => w.display).join(", ")} is goedgekeurd! Na het spel kiezen jullie welk woord het Brabbelboek in gaat.`,
+            }
           : { tone: "error", text: "Afgewezen door de groep." };
+      } else if (e.type === "brabbel-vote-started" && e.round === 2) {
+        text = { tone: "info", text: "Gelijkspel! Nog één keer stemmen, alleen tussen de koplopers." };
+      } else if (e.type === "brabbel-chosen") {
+        text = { tone: "good", text: `📖 ${e.word.display} gaat het Brabbelboek in${e.byLot ? " (door loting)" : ""}!` };
       }
     }
     if (!opts.silent || text) setNotice(text);
@@ -402,6 +416,8 @@ export function GameTable({
           <FlowColumns>
             <Scoreboard view={view} names={names} showPresence={showPresence} />
 
+            {view.startedAt !== undefined && <GameClock startedAt={view.startedAt} endedAt={view.endedAt} offset={clockOffset} />}
+
             {playing && view.turnDeadline && (
               <Countdown
                 key={`turn-${view.turnDeadline}`}
@@ -463,15 +479,18 @@ export function GameTable({
                   </>
                 ) : (
                   <>
-                    <Preview evaluation={evaluation} score={previewScore} known={words.known} language={view.settings.language} />
+                    <Preview evaluation={evaluation} score={previewScore} known={words.known} languages={languagesOf(view.settings)} approved={approvedKeys} />
                     <div className="grid grid-cols-2 gap-2">
                       <Button tone="primary" disabled={pending.size === 0 || busy} onClick={play} className="col-span-2">
                         {busy ? "Even geduld…" : `Leggen${previewScore !== null ? ` (+${previewScore})` : ""}`}
                       </Button>
-                      {view.lastRejection && view.settings.features.disputes && (
+                      {view.lastRejection && view.settings.features.disputes && !hasUsedDispute(view, viewerId!) && (
                         <Button tone="coral" disabled={busy} onClick={() => run({ type: "dispute", playerId: viewerId! })} className="col-span-2">
                           Betwisten — laat de groep stemmen
                         </Button>
+                      )}
+                      {view.lastRejection && view.settings.features.disputes && hasUsedDispute(view, viewerId!) && (
+                        <p className="col-span-2 text-xs text-cream/50">Je hebt je brabbelwoord voor dit spel al gebruikt.</p>
                       )}
                       <Button onClick={pending.size ? recall : shuffle}>{pending.size ? "Terugleggen" : "Schudden"}</Button>
                       <Button
@@ -488,9 +507,9 @@ export function GameTable({
                       </Button>
                       <Button
                         disabled={busy}
-                        onClick={() => confirm(`${names[viewerId!]}, weet je zeker dat je wilt opgeven?`) && run({ type: "resign", playerId: viewerId! })}
+                        onClick={() => confirm(`${names[viewerId!]}: Stoppen met leggen? Je score blijft staan en telt mee voor de winst; de anderen mogen nog doorspelen.`) && run({ type: "resign", playerId: viewerId! })}
                       >
-                        Opgeven
+                        Stoppen
                       </Button>
                     </div>
                     <p className="text-xs text-cream/40">Sleep stenen of klik een steen en dan een vakje. Enter = leggen, Esc = terug.</p>
@@ -502,7 +521,7 @@ export function GameTable({
               !isMyTurn && (
                 <>
                   <div className="flex flex-col gap-3 rounded-3xl bg-ink-800/50 p-4 ring-1 ring-white/5">
-                    <Preview evaluation={evaluation} score={previewScore} known={words.known} language={view.settings.language} />
+                    <Preview evaluation={evaluation} score={previewScore} known={words.known} languages={languagesOf(view.settings)} approved={approvedKeys} />
                     <div className="grid grid-cols-2 gap-2">
                       <Button tone="primary" disabled className="col-span-2">
                         Wacht op je beurt{previewScore !== null ? ` (+${previewScore})` : ""}
@@ -517,10 +536,10 @@ export function GameTable({
                   </div>
                   <div className="flex justify-end">
                     <button
-                      onClick={() => confirm("Weet je zeker dat je wilt opgeven?") && run({ type: "resign", playerId: viewerId! })}
+                      onClick={() => confirm("Stoppen met leggen? Je score blijft staan en telt mee voor de winst; de anderen mogen nog doorspelen.") && run({ type: "resign", playerId: viewerId! })}
                       className="text-xs text-cream/40 hover:text-coral"
                     >
-                      Opgeven
+                      Stoppen
                     </button>
                   </div>
                 </>
@@ -528,15 +547,14 @@ export function GameTable({
             )}
 
             <MoveLog moves={view.moves} names={names} />
-            <div className="flex justify-end">
-              <button
-                onClick={() => setMuted(!muted)}
-                className="text-xs text-cream/40 hover:text-cream"
-                title={muted ? "Geluid aanzetten" : "Geluid uitzetten"}
-              >
-                {muted ? "🔇 Geluid uit" : "🔊 Geluid aan"}
-              </button>
-            </div>
+            {view.status === "ended" && !showEnd && view.brabbelVote && (
+              <BrabbelVotePanel view={view} names={names} canVoteFor={canVoteFor} offset={clockOffset} run={run} canResolve={Boolean(me)} />
+            )}
+            {(view.brabbelCandidates?.length ?? 0) > 0 && view.status !== "ended" && (
+              <p className="text-xs text-cream/50">
+                Brabbel-kandidaten: {view.brabbelCandidates!.map((c) => `${c.display} (${names[c.playerId]})`).join(", ")}
+              </p>
+            )}
             {brabbelboek && brabbelboek.size > 0 && (
               <p className="text-xs text-cream/50">Brabbelboek: {[...brabbelboek].map((k) => k.replaceAll("Ĳ", "IJ")).join(", ")}</p>
             )}
@@ -556,7 +574,7 @@ export function GameTable({
 
         {blankPrompt && (
           <BlankPicker
-            letters={alphabetFor(view.settings.language)}
+            letters={alphabetFor(languagesOf(view.settings))}
             onCancel={() => setBlankPrompt(null)}
             onPick={(letter) => {
               setPending((m) => new Map(m).set(blankPrompt.tileId, { index: blankPrompt.index, blankLetter: letter }));
@@ -567,7 +585,18 @@ export function GameTable({
         )}
 
         {view.status === "ended" && showEnd && (
-          <EndScreen view={view} names={names} onClose={() => setShowEnd(false)} actions={endActions} summary={endSummary} />
+          <EndScreen
+            view={view}
+            names={names}
+            onClose={() => setShowEnd(false)}
+            actions={endActions}
+            summary={endSummary}
+            brabbel={
+              view.brabbelVote && (
+                <BrabbelVotePanel view={view} names={names} canVoteFor={canVoteFor} offset={clockOffset} run={run} canResolve={Boolean(me)} />
+              )
+            }
+          />
         )}
       </div>
     </DndContext>
@@ -633,6 +662,27 @@ export function Button({
   );
 }
 
+/** How long the game has been going (or lasted, once it ended). */
+function GameClock({ startedAt, endedAt, offset }: { startedAt: number; endedAt?: number; offset: number }) {
+  const [now, setNow] = useState(() => Date.now() + offset);
+  useEffect(() => {
+    if (endedAt !== undefined) return;
+    const id = setInterval(() => setNow(Date.now() + offset), 1000);
+    return () => clearInterval(id);
+  }, [endedAt, offset]);
+  const total = Math.max(0, Math.floor(((endedAt ?? now) - startedAt) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = String(total % 60).padStart(2, "0");
+  const time = h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+  return (
+    <div className="flex items-center justify-between rounded-2xl bg-ink-800/80 px-4 py-2" title="Speeltijd">
+      <span className="text-sm text-cream/70">⏱️ {endedAt !== undefined ? "Gespeeld" : "Speeltijd"}</span>
+      <span className="font-display text-lg tabular-nums text-cream/80">{time}</span>
+    </div>
+  );
+}
+
 function Countdown({ deadline, offset, label, onExpire }: { deadline: number; offset: number; label: string; onExpire: () => void }) {
   const [now, setNow] = useState(() => Date.now() + offset);
   const fired = useRef(false);
@@ -668,12 +718,15 @@ function Preview({
   evaluation,
   score,
   known,
-  language,
+  languages,
+  approved,
 }: {
   evaluation: ReturnType<typeof evaluatePlacement> | null;
   score: number | null;
-  known: Record<string, { nl: boolean; en: boolean }>;
-  language: string;
+  known: ReturnType<typeof useWordCheck>["known"];
+  languages: DictLanguage[];
+  /** Words approved earlier in this game. */
+  approved: Set<string>;
 }) {
   if (!evaluation) return <p className="text-sm text-cream/50">Leg stenen op het bord.</p>;
   if (!evaluation.ok) return <p className="text-sm text-cream/60">{evaluation.error.message}</p>;
@@ -681,7 +734,7 @@ function Preview({
     <ul className="flex flex-wrap gap-2">
       {evaluation.value.words.map((w, i) => {
         const k = known[w.key];
-        const valid = k && ((language !== "en" && k.nl) || (language !== "nl" && k.en));
+        const valid = approved.has(w.key) || (k && languages.some((l) => k[l]));
         return (
           <li
             key={i}
@@ -745,25 +798,118 @@ function DisputePanel({
   );
 }
 
+/** After the game: everybody picks one of this game's approved words for the Brabbelboek. */
+function BrabbelVotePanel({
+  view,
+  names,
+  canVoteFor,
+  offset,
+  run,
+  canResolve,
+}: {
+  view: GameView;
+  names: Record<string, string>;
+  canVoteFor: (playerId: string) => boolean;
+  offset: number;
+  run: (action: GameAction, opts?: { silent?: boolean }) => void;
+  canResolve: boolean;
+}) {
+  const vote = view.brabbelVote!;
+  const candidates = view.brabbelCandidates ?? [];
+  const byKey = new Map(candidates.map((c) => [c.key, c]));
+  const winner = vote.winner ? byKey.get(vote.winner) : undefined;
+
+  if (winner) {
+    return (
+      <div className="rounded-2xl bg-mint/10 px-4 py-3 text-sm ring-1 ring-mint/30">
+        📖 <b>{winner.display}</b> van {names[winner.playerId]} gaat het Brabbelboek in
+        {vote.byLot ? " (gelijkspel, beslist door loting)" : ""}!
+      </div>
+    );
+  }
+
+  const counts = new Map<string, number>();
+  for (const key of Object.values(vote.votes)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl bg-sun/10 p-4 ring-1 ring-sun/30">
+      <div>
+        <p className="font-display text-lg">📖 {vote.round === 1 ? "Welk woord gaat het Brabbelboek in?" : "Tiebreak!"}</p>
+        <p className="text-xs text-cream/60">
+          {vote.round === 1
+            ? "Elke speler kiest één woord. Bij gelijkspel stemmen jullie opnieuw tussen de koplopers."
+            : "Het was gelijk. Nog één keer kiezen; is het weer gelijk, dan beslist het lot."}
+        </p>
+      </div>
+      <ul className="flex flex-wrap gap-2">
+        {vote.options.map((key) => (
+          <li key={key} className="rounded-xl bg-ink-900/60 px-3 py-1.5">
+            <span className="font-display tracking-wide text-coral">{byKey.get(key)?.display ?? key}</span>{" "}
+            <span className="text-xs text-cream/50">van {names[byKey.get(key)?.playerId ?? ""] ?? "?"}</span>
+            {counts.get(key) ? <span className="ml-2 text-xs text-sun">{counts.get(key)}×</span> : null}
+          </li>
+        ))}
+      </ul>
+      <ul className="flex flex-col gap-2">
+        {vote.voters.map((voterId) => {
+          const choice = vote.votes[voterId];
+          return (
+            <li key={voterId} className="flex flex-wrap items-center justify-between gap-2">
+              <span>{names[voterId]}</span>
+              {choice !== undefined ? (
+                <span className="text-mint">✓ gestemd</span>
+              ) : canVoteFor(voterId) ? (
+                <span className="flex flex-wrap gap-1">
+                  {vote.options.map((key) => (
+                    <button
+                      key={key}
+                      onClick={() => run({ type: "brabbelVote", playerId: voterId, key })}
+                      className="rounded-lg bg-sun/80 px-2.5 py-1 text-sm font-semibold text-ink-950 hover:brightness-110"
+                    >
+                      {byKey.get(key)?.display ?? key}
+                    </button>
+                  ))}
+                </span>
+              ) : (
+                <span className="text-cream/40">kiest…</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {vote.deadline && (
+        <Countdown
+          key={`brabbel-${vote.round}-${vote.deadline}`}
+          deadline={vote.deadline}
+          offset={offset}
+          label="Stemming"
+          onExpire={() => canResolve && run({ type: "resolveBrabbelVote" }, { silent: true })}
+        />
+      )}
+    </div>
+  );
+}
+
 function EndScreen({
   view,
   names,
   onClose,
   actions,
   summary,
+  brabbel,
 }: {
   view: GameView;
   names: Record<string, string>;
   onClose: () => void;
   actions?: ReactNode;
   summary?: ReactNode;
+  brabbel?: ReactNode;
 }) {
   const ranking = standings(view);
   const best = view.moves.reduce<{ score: number; text: string; who: string } | null>((acc, m) => {
     if (m.type !== "play" || (acc && acc.score >= m.score)) return acc;
     return { score: m.score, text: m.words.map((w) => w.display).join(", "), who: names[m.playerId] };
   }, null);
-  const reason = { out: "Iemand speelde de laatste steen.", scoreless: "Iedereen paste twee keer.", resign: "Er bleef maar één speler over." }[
+  const reason = { out: "Iemand speelde de laatste steen.", scoreless: "Iedereen paste twee keer.", resign: "Iedereen stopte, of de laatste speler stond al voor." }[
     view.endReason ?? "out"
   ];
 
@@ -778,7 +924,7 @@ function EndScreen({
           {ranking.map((r) => (
             <li key={r.playerId} className="flex justify-between font-display text-lg">
               <span>
-                {r.rank}. {names[r.playerId]} {r.resigned && <span className="text-sm text-cream/40">(opgegeven)</span>}
+                {r.rank}. {names[r.playerId]} {r.resigned && <span className="text-sm text-cream/40">(gestopt)</span>}
               </span>
               <span className="tabular-nums">{r.score}</span>
             </li>
@@ -790,6 +936,7 @@ function EndScreen({
           </p>
         )}
         {summary}
+        {brabbel && <div className="mt-6">{brabbel}</div>}
         <div className="mt-6 flex gap-2">
           {actions}
           <Button onClick={onClose}>Bekijk het bord</Button>

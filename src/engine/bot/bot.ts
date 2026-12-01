@@ -1,6 +1,8 @@
-import { checkWords } from "../game";
+import { candidateKeys, checkWords } from "../game";
 import { evaluatePlacement } from "../placement";
+import { isBotId } from "../players";
 import type { DictLanguage, EngineContext, GameAction, GameState, Placement } from "../types";
+import { languagesOf, voteLanguages } from "../settings";
 import { generateMoves } from "./movegen";
 import type { Trie } from "./trie";
 
@@ -8,9 +10,7 @@ export type BotLevel = "easy" | "normal" | "hard";
 export const BOT_LEVELS: BotLevel[] = ["easy", "normal", "hard"];
 
 /** Bot player ids look like "bot:normal:2". */
-export function isBotId(id: string): boolean {
-  return id.startsWith("bot:");
-}
+export { isBotId };
 
 export function botLevel(id: string): BotLevel {
   const level = id.split(":")[1];
@@ -34,18 +34,19 @@ export interface ScoredMove {
 export function rankMoves(state: GameState, botId: string, ctx: BotContext): ScoredMove[] {
   const player = state.players.find((p) => p.id === botId);
   if (!player) return [];
-  const { language, features } = state.settings;
-  const langs: DictLanguage[] = language === "mix" ? ["nl", "en"] : [language];
+  const { features } = state.settings;
+  const langs = languagesOf(state.settings);
   const tries = langs.map((l) => ctx.tries[l]).filter((t): t is Trie => Boolean(t));
+  const approved = candidateKeys(state);
   const isWord = (key: string) =>
-    langs.some((l) => ctx.lexicon.has(l, key)) || Boolean(features.brabbelboek && ctx.brabbelboek?.has(key));
+    langs.some((l) => ctx.lexicon.has(l, key)) || Boolean(features.brabbelboek && ctx.brabbelboek?.has(key)) || approved.has(key);
 
   const candidates = generateMoves(state, player.rack, tries, isWord, { deadline: ctx.deadline });
   const scored: ScoredMove[] = [];
   for (const placements of candidates) {
     const evaluated = evaluatePlacement(state, player, placements);
     if (!evaluated.ok) continue;
-    const checked = checkWords(evaluated.value.words, state.settings, ctx);
+    const checked = checkWords(evaluated.value.words, state.settings, ctx, approved);
     if (checked.some((c) => !c.valid)) continue;
     const bingo = placements.length === state.settings.rackSize ? state.settings.bingoBonus : 0;
     scored.push({ placements, score: evaluated.value.wordScore + bingo, tiles: placements.length });
@@ -91,7 +92,8 @@ export function chooseBotAction(state: GameState, botId: string, ctx: BotContext
  */
 export function botVote(state: GameState, ctx: Pick<EngineContext, "lexicon">): boolean {
   const words = state.dispute?.words ?? [];
-  return words.length > 0 && words.every((w) => ctx.lexicon.has("nl", w.key) || ctx.lexicon.has("en", w.key));
+  const langs = voteLanguages(state.settings);
+  return words.length > 0 && words.every((w) => langs.some((l) => ctx.lexicon.has(l, w.key)));
 }
 
 /** Apply bot votes for an open dispute. Returns the actions to dispatch. */

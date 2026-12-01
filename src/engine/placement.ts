@@ -1,4 +1,5 @@
 import { getLayout, type BoardLayout } from "./layouts";
+import { languagesOf } from "./settings";
 import { alphabetFor } from "./tiles";
 import { lettersToDisplay, lettersToKey } from "./words";
 import type {
@@ -48,7 +49,7 @@ export function evaluatePlacement(
     return err("no-tiles", "Leg minstens één steen.");
   }
 
-  const alphabet = new Set(alphabetFor(state.settings.language));
+  const alphabet = new Set(alphabetFor(languagesOf(state.settings)));
   const usedTiles = new Set<string>();
   const usedCells = new Set<number>();
   const placed: PlacedTile[] = [];

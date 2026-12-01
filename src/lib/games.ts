@@ -116,7 +116,14 @@ async function mutateGame(
     const ended = state.status === "ended";
     await tx
       .update(schema.games)
-      .set({ state, version, status: ended ? "ended" : "playing", updatedAt: new Date(), ...(ended ? { endedAt: new Date() } : {}) })
+      .set({
+        state,
+        version,
+        status: ended ? "ended" : "playing",
+        updatedAt: new Date(),
+        // Votes after the game must not move the end time.
+        ...(ended && game.status !== "ended" ? { endedAt: new Date() } : {}),
+      })
       .where(eq(schema.games.id, gameId));
 
     await sideEffects(tx, gameId, state, events);
@@ -140,11 +147,12 @@ type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 async function sideEffects(tx: Tx, gameId: string, state: GameState, events: GameEvent[]) {
   for (const e of events) {
-    if (e.type === "dispute-resolved" && e.approved) {
-      const disputer = state.moves.findLast((m) => m.type === "play" && m.disputed)?.playerId ?? null;
+    // Only the word the players chose after the game goes into the Brabbelboek for good.
+    if (e.type === "brabbel-chosen") {
+      const addedBy = isBotId(e.word.playerId) ? null : e.word.playerId;
       await tx
         .insert(schema.brabbelWords)
-        .values(e.words.map((w) => ({ key: w.key, display: w.display, addedBy: disputer, gameId })))
+        .values({ key: e.word.key, display: e.word.display, addedBy, gameId })
         .onConflictDoNothing();
     }
     if (e.type === "game-ended") await finalizeGame(tx, gameId, state);
@@ -180,8 +188,12 @@ function sanitizeAction(raw: unknown, userId: string): GameAction | null {
       return { type: a.type, playerId: userId };
     case "vote":
       return { type: "vote", playerId: userId, approve: a.approve === true };
+    case "brabbelVote":
+      if (typeof a.key !== "string" || a.key.length > 20) return null;
+      return { type: "brabbelVote", playerId: userId, key: a.key };
     case "timeout":
     case "resolveDispute":
+    case "resolveBrabbelVote":
       return { type: a.type };
     default:
       return null;

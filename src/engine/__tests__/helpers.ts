@@ -6,6 +6,9 @@ export const NOW = 1_000_000;
 export const lexicon = createLexicon({
   nl: ["kat", "as", "ijs", "bananen", "te", "katten"],
   en: ["cat", "cats", "en"],
+  de: ["katze", "hund"],
+  fr: ["chat", "ou"],
+  ja: ["ねこ", "こい", "がっこう"],
 });
 
 export function ctx(overrides: Partial<EngineContext> = {}): EngineContext {
@@ -18,7 +21,7 @@ export function newGame(players = ["p1", "p2"], settings: SettingsInput = {}): G
 
 /** Replace a player's rack with known letters. `null` = blank. */
 export function setRack(state: GameState, playerId: string, letters: (string | null)[]) {
-  const set = tileSetFor(state.settings.language);
+  const set = tileSetFor(state.settings.languages);
   const player = state.players.find((p) => p.id === playerId)!;
   player.rack = letters.map((letter, i) => ({
     id: `${playerId}-${i}`,

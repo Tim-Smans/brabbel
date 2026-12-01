@@ -11,6 +11,7 @@ import {
   MIN_PLAYERS,
   pendingBotVotes,
   viewForPlayer,
+  voteLanguages,
   type BotLevel,
   type GameAction,
   type GameEvent,
@@ -37,7 +38,7 @@ export function LocalGame({ defaultName }: { defaultName: string }) {
     { kind: "human", name: defaultName },
     { kind: "bot", level: "normal" },
   ]);
-  const [options, setOptions] = useState<GameOptionsValue>({ language: "nl", features: DEFAULT_FEATURES });
+  const [options, setOptions] = useState<GameOptionsValue>({ languages: ["nl"], features: DEFAULT_FEATURES });
   const [handoff, setHandoff] = useState(true);
   const [running, setRunning] = useState<Running | null>(null);
 
@@ -58,7 +59,7 @@ export function LocalGame({ defaultName }: { defaultName: string }) {
     });
     const state = createGame({
       playerIds: ids,
-      settings: { language: options.language, features: options.features, turnSeconds: 0, disputeSeconds: 0 },
+      settings: { languages: options.languages, features: options.features, turnSeconds: 0, disputeSeconds: 0 },
       seed: Math.floor(Math.random() * 2 ** 31),
       now: Date.now(),
     });
@@ -136,7 +137,8 @@ export function LocalGame({ defaultName }: { defaultName: string }) {
 function LocalRunner({ state: initial, names, handoff, onNewGame }: Omit<Running, "key"> & { onNewGame: () => void }) {
   const [state, setState] = useState(initial);
   const [brabbelboek, setBrabbelboek] = useState<Set<string>>(new Set());
-  const words = useWordCheck();
+  // Bots vote here too, so also look up the languages they consult.
+  const words = useWordCheck(voteLanguages(initial.settings));
 
   // The rack on screen belongs to the current human, or the last human before a bot's turn.
   const viewerId = useMemo(() => {
@@ -174,8 +176,9 @@ function LocalRunner({ state: initial, names, handoff, onNewGame }: Omit<Running
       }
     }
 
-    const approved = events.flatMap((e) => (e.type === "dispute-resolved" && e.approved ? e.words.map((w) => w.key) : []));
-    if (approved.length) setBrabbelboek((b) => new Set([...b, ...approved]));
+    // Only the word chosen after the game goes into the (session) Brabbelboek.
+    const chosen = events.flatMap((e) => (e.type === "brabbel-chosen" ? [e.word.key] : []));
+    if (chosen.length) setBrabbelboek((b) => new Set([...b, ...chosen]));
     setState(next);
     return { ok: true, events };
   };

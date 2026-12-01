@@ -13,8 +13,8 @@ export default function BrabbelboekPage() {
           <div>
             <h1 className="font-display text-4xl">📖 Het Brabbelboek</h1>
             <p className="text-sm text-cream/60">
-              Woorden die niet in het woordenboek stonden, maar die de groep na een stemming toch goedkeurde. Ze tellen in elk spel waar het Brabbelboek
-              aanstaat.
+              Woorden die niet in het woordenboek stonden, maar die de groep toch goedkeurde. Elke speler mag per spel één woord laten goedkeuren; na
+              het spel kiezen de spelers samen welk van die woorden hier voorgoed in komt. Ze tellen in elk spel waar het Brabbelboek aanstaat.
             </p>
           </div>
           <Suspense fallback={<p className="text-cream/50">Laden…</p>}>
